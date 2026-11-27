@@ -369,6 +369,11 @@ if(WIN32)
 endif()
 
 if(APPLE)
+    enable_language(OBJCXX)
+    target_sources(MdsScope PRIVATE src/app/macos_window.mm)
+    set_target_properties(MdsScope PROPERTIES OBJCXX_STANDARD ${CMAKE_CXX_STANDARD})
+    target_link_libraries(MdsScope PRIVATE "-framework AppKit")
+
     file(GLOB MDS_SCOPE_SOURCE_INDEX_SIGNALS CONFIGURE_DEPENDS
         "${PROJECT_SOURCE_DIR}/resources/source_index/signals/*.txt"
     )
@@ -410,6 +415,21 @@ if(APPLE)
         MACOSX_BUNDLE_COPYRIGHT "Copyright 2026 Weikang Wang"
         INSTALL_RPATH "@executable_path/../Frameworks"
     )
+    if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
+        # Seal the complete local bundle, including resource-only rebuilds.
+        set(mac_bundle_contents "$<TARGET_BUNDLE_CONTENT_DIR:MdsScope>")
+        set(mac_bundle_inputs "${mac_bundle_contents}/Info.plist")
+        foreach(resource IN LISTS MDS_SCOPE_MACOS_RESOURCE_FILES)
+            get_source_file_property(location "${resource}" MACOSX_PACKAGE_LOCATION)
+            get_filename_component(filename "${resource}" NAME)
+            list(APPEND mac_bundle_inputs "${mac_bundle_contents}/${location}/${filename}")
+        endforeach()
+        set_property(TARGET MdsScope APPEND PROPERTY LINK_DEPENDS "${mac_bundle_inputs}")
+        add_custom_command(TARGET MdsScope POST_BUILD
+            COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:MdsScope>"
+            VERBATIM
+        )
+    endif()
 endif()
 
 if(MDS_SCOPE_BUILD_TESTS)
@@ -538,6 +558,18 @@ if(MDS_SCOPE_BUILD_TESTS)
         Qt6::Core
     )
     add_test(NAME ssh_tunnel_manager COMMAND ssh_tunnel_manager_test)
+
+    if(APPLE)
+        add_executable(macos_keychain_session_test
+            tests/macos_keychain_session_test.cpp
+            src/app/theme_runtime.cpp
+        )
+        mdsscope_configure_target(macos_keychain_session_test)
+        target_link_libraries(macos_keychain_session_test PRIVATE mdsscope_ui Qt6::Widgets)
+        add_test(NAME macos_keychain_session COMMAND macos_keychain_session_test)
+        set_tests_properties(macos_keychain_session PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 15)
+    endif()
 
     if(MDS_SCOPE_NATIVE_CREDENTIAL_TESTS)
         add_executable(credential_store_integration_test

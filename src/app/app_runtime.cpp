@@ -7,6 +7,7 @@
 #include "runtime_paths.hpp"
 #include "theme_runtime.hpp"
 #include "core/api_auth.hpp"
+#include "core/credential_store.hpp"
 #include "core/version.hpp"
 #include "ui/visuals.hpp"
 #include "ssh/ssh_diagnostic.hpp"
@@ -115,6 +116,10 @@ int runMdsScopeApplication(int argc, char* argv[])
         return code;
     }
 
+#ifdef Q_OS_MACOS
+    installMacWindowMenu();
+    beginMacKeychainSession();
+#endif
     if (!ensureApiLoginBeforeMain(workDir.absolutePath())) {
         shutdownMdsScopeWorkers();
         return 1;

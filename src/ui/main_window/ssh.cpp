@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "ui/visuals.hpp"
+#ifdef Q_OS_MACOS
+#include "ui/macos_keychain_restore.hpp"
+#endif
 #include "main_window.hpp"
 #include "ssh/ssh_tunnel_manager.hpp"
 #include "ui/ssh_dialog.hpp"
@@ -10,9 +13,18 @@
 
 void MainWindow::openSshDialog()
 {
-    SshDialog dialog(sshTunnelManager_, this);
-    dialog.setWindowIcon(appIcon());
-    dialog.exec();
+    for (;;) {
+        SshDialog dialog(sshTunnelManager_, this);
+        dialog.setWindowIcon(appIcon());
+        [[maybe_unused]] const int result = dialog.exec();
+#ifdef Q_OS_MACOS
+        if (result == MacKeychainRestore::Restored) {
+            applyRestoredCredentials();
+            continue;
+        }
+#endif
+        break;
+    }
     updateSshActionIcon();
 }
 

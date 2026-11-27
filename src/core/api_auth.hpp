@@ -30,6 +30,10 @@ bool loadCachedAuth(CachedAuth* auth);
 bool saveCachedAuth(
     const CachedAuth& auth,
     QString* error = nullptr);
+bool acceptRenewedApiAuth(const CachedAuth& auth);
+#ifdef Q_OS_MACOS
+bool useApiLoginForSession(const QString& userName, const QString& token);
+#endif
 bool clearCachedApiAuth();
 ApiLoginResult requestApiToken(const QString& api,
                                const QString& charset,

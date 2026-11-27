@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "ssh_dialog.hpp"
+#ifdef Q_OS_MACOS
+#include "ui/macos_keychain_restore.hpp"
+#endif
+
 #include "core/api_auth.hpp"
 #include "core/credential_store.hpp"
 #include "ssh/ssh_tunnel_manager.hpp"
@@ -103,6 +107,17 @@ SshDialog::SshDialog(SshTunnelManager* manager, QWidget* parent)
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
     testButton_ = buttons->addButton(QStringLiteral("Test Connection"), QDialogButtonBox::ActionRole);
+#ifdef Q_OS_MACOS
+    if (macKeychainNeedsUserAction()) {
+        MacKeychainRestore::addToDialog(this, layout, QStringLiteral(
+            "Allow Keychain access to view or change your saved SSH settings."));
+        for (int row = 0; row < form->rowCount(); ++row) {
+            form->itemAt(row, QFormLayout::FieldRole)->widget()->setEnabled(false);
+        }
+        testButton_->setEnabled(false);
+        buttons->button(QDialogButtonBox::Save)->setEnabled(false);
+    }
+#endif
     layout->addWidget(buttons);
     connect(testButton_, &QPushButton::clicked, this, &SshDialog::testConnection);
     connect(buttons->button(QDialogButtonBox::Save), &QPushButton::clicked, this, &SshDialog::saveAndAccept);

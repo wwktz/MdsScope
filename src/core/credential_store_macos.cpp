@@ -4,6 +4,10 @@
 #include "credential_store.hpp"
 
 #include <QByteArray>
+#include <QMutex>
+#include <QScopeGuard>
+
+#include <optional>
 
 #include <Security/Security.h>
 
@@ -94,16 +98,43 @@ void setStatusError(
                      .arg(static_cast<qlonglong>(status));
     }
 }
-}
 
-QString credentialStoreName()
+// File-based login Keychain items can show SecurityAgent even when a query
+// specifies kSecUseAuthenticationUIFail. Scope the file-based API to the
+// native operation, under session.mutex, and preserve the caller's setting.
+template<typename Operation>
+OSStatus withoutKeychainUI(Operation operation)
 {
-    return QStringLiteral("macOS Keychain");
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    Boolean allowed = false;
+    if (SecKeychainGetUserInteractionAllowed(&allowed) != errSecSuccess) {
+        return errSecInteractionNotAllowed;
+    }
+    if (!allowed) {
+        return operation();
+    }
+    if (SecKeychainSetUserInteractionAllowed(false) != errSecSuccess) {
+        return errSecInteractionNotAllowed;
+    }
+    const auto restore = qScopeGuard([] { SecKeychainSetUserInteractionAllowed(true); });
+#pragma clang diagnostic pop
+    return operation();
 }
 
-CredentialStoreReadResult readNativeCredential(
+struct KeychainSession {
+    QMutex mutex;
+    std::optional<CredentialStoreReadResult> result;
+    QByteArray payload;
+    QString error;
+};
+
+KeychainSession session;
+
+CredentialStoreReadResult readKeychainItem(
     QByteArray* payload,
-    QString* error)
+    QString* error,
+    bool allowAuthorization)
 {
     if (!payload) {
         if (error) {
@@ -132,12 +163,20 @@ CredentialStoreReadResult readNativeCredential(
         kSecMatchLimitOne);
 
     CFTypeRef result = nullptr;
-    const OSStatus status = SecItemCopyMatching(
-        static_cast<CFDictionaryRef>(query.get()),
-        &result);
+    const auto lookup = [&] {
+        return SecItemCopyMatching(static_cast<CFDictionaryRef>(query.get()), &result);
+    };
+    const OSStatus status = allowAuthorization ? lookup() : withoutKeychainUI(lookup);
     const CfOwner resultOwner(result);
     if (status == errSecItemNotFound) {
         return CredentialStoreReadResult::NotFound;
+    }
+    if (status == errSecUserCanceled || status == errSecAuthFailed
+        || status == errSecInteractionNotAllowed) {
+        if (error) {
+            *error = QStringLiteral("Keychain access was not granted.");
+        }
+        return CredentialStoreReadResult::AccessDenied;
     }
     if (status != errSecSuccess
         || !result
@@ -162,10 +201,90 @@ CredentialStoreReadResult readNativeCredential(
     return CredentialStoreReadResult::Found;
 }
 
+bool needsAuthorization()
+{
+    return session.result == CredentialStoreReadResult::AccessDenied
+           || session.result == CredentialStoreReadResult::Error;
+}
+}
+
+QString credentialStoreName()
+{
+    return QStringLiteral("macOS Keychain");
+}
+
+void beginMacKeychainSession()
+{
+    QMutexLocker lock(&session.mutex);
+    session.payload.clear();
+    session.error.clear();
+    session.result = readKeychainItem(&session.payload, &session.error, false);
+}
+
+bool macKeychainNeedsUserAction()
+{
+    QMutexLocker lock(&session.mutex);
+    return needsAuthorization();
+}
+
+bool useMacCredentialForCurrentSession(const QByteArray& payload)
+{
+    QMutexLocker lock(&session.mutex);
+    if (!session.result) {
+        return false;
+    }
+    session.payload = payload;
+    return true;
+}
+
+bool authorizeMacKeychainAccess(QString* error)
+{
+    QMutexLocker lock(&session.mutex);
+    if (!needsAuthorization()) {
+        return true;
+    }
+    QByteArray saved;
+    const auto result = readKeychainItem(&saved, error, true);
+    if (result != CredentialStoreReadResult::Found && result != CredentialStoreReadResult::NotFound) {
+        return false;
+    }
+    session.result = result;
+    session.payload = saved;
+    session.error.clear();
+    return true;
+}
+
+CredentialStoreReadResult readNativeCredential(QByteArray* payload, QString* error)
+{
+    QMutexLocker lock(&session.mutex);
+    if (!session.result || !payload) {
+        return readKeychainItem(payload, error, false);
+    }
+    *payload = session.payload;
+    // A manual sign-in can supply a session token while the saved item is locked.
+    if (!payload->isEmpty()) {
+        if (error) {
+            error->clear();
+        }
+        return CredentialStoreReadResult::Found;
+    }
+    if (error) {
+        *error = session.error;
+    }
+    return *session.result;
+}
+
 bool writeNativeCredential(
     const QByteArray& payload,
     QString* error)
 {
+    QMutexLocker lock(&session.mutex);
+    if (needsAuthorization()) {
+        if (error) {
+            *error = session.error;
+        }
+        return false;
+    }
     const CfOwner query(createBaseQuery());
     const CfOwner data(CFDataCreate(
         kCFAllocatorDefault,
@@ -196,29 +315,32 @@ bool writeNativeCredential(
         return false;
     }
 
-    OSStatus status = SecItemUpdate(
-        static_cast<CFDictionaryRef>(query.get()),
-        static_cast<CFDictionaryRef>(attributes.get()));
-    if (status == errSecItemNotFound) {
-        CFDictionarySetValue(
-            static_cast<CFMutableDictionaryRef>(
-                const_cast<void*>(query.get())),
-            kSecValueData,
-            data.get());
-        status = SecItemAdd(
-            static_cast<CFDictionaryRef>(query.get()),
-            nullptr);
-    }
+    const OSStatus status = withoutKeychainUI([&] {
+        const auto item = static_cast<CFDictionaryRef>(query.get());
+        const OSStatus updated = SecItemUpdate(item, static_cast<CFDictionaryRef>(attributes.get()));
+        if (updated != errSecItemNotFound) {
+            return updated;
+        }
+        CFDictionarySetValue(static_cast<CFMutableDictionaryRef>(const_cast<void*>(query.get())),
+                             kSecValueData, data.get());
+        return SecItemAdd(item, nullptr);
+    });
     if (status != errSecSuccess) {
         setStatusError(
             error, status, QStringLiteral("Keychain save"));
         return false;
+    }
+    if (session.result) {
+        session.payload = payload;
+        session.result = CredentialStoreReadResult::Found;
+        session.error.clear();
     }
     return true;
 }
 
 bool removeNativeCredential(QString* error)
 {
+    QMutexLocker lock(&session.mutex);
     const CfOwner query(createBaseQuery());
     if (!query.get()) {
         if (error) {
@@ -227,13 +349,25 @@ bool removeNativeCredential(QString* error)
         }
         return false;
     }
-    const OSStatus status = SecItemDelete(
-        static_cast<CFDictionaryRef>(query.get()));
+    if (needsAuthorization()) {
+        if (error) {
+            *error = session.error;
+        }
+        return false;
+    }
+    const OSStatus status = withoutKeychainUI([&] {
+        return SecItemDelete(static_cast<CFDictionaryRef>(query.get()));
+    });
     if (status != errSecSuccess
         && status != errSecItemNotFound) {
         setStatusError(
             error, status, QStringLiteral("Keychain removal"));
         return false;
+    }
+    if (session.result) {
+        session.payload.clear();
+        session.result = CredentialStoreReadResult::NotFound;
+        session.error.clear();
     }
     return true;
 }

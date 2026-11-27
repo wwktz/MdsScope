@@ -4,12 +4,19 @@
 #include "login_bootstrap.hpp"
 
 #include "core/api_auth.hpp"
+#include "core/credential_store.hpp"
 #include "ui/visuals.hpp"
 #include "ssh/ssh_tunnel_manager.hpp"
 #include "ui/login_dialog.hpp"
 
 bool ensureApiLoginBeforeMain(const QString& rootPath)
 {
+#ifdef Q_OS_MACOS
+    if (macKeychainNeedsUserAction()) {
+        // The user can restore the saved account from the Login or SSH dialog.
+        return true;
+    }
+#endif
     const QHash<QString, QString> properties =
         readApiSettings(rootPath);
     CachedAuth auth;
@@ -28,7 +35,7 @@ bool ensureApiLoginBeforeMain(const QString& rootPath)
         loginTunnel.prepareUrl(originalApi, &api, &tunnelError);
     }
     if (!api.isEmpty()
-        && (!auth.userName.isEmpty() || !auth.password.isEmpty())) {
+        && !auth.userName.isEmpty() && !auth.password.isEmpty()) {
         const ApiLoginResult result =
             requestApiToken(
                 api,
@@ -39,7 +46,9 @@ bool ensureApiLoginBeforeMain(const QString& rootPath)
                 auth.password);
         if (result.ok) {
             auth.token = result.token;
-            return saveCachedAuth(auth);
+            if (acceptRenewedApiAuth(auth)) {
+                return true;
+            }
         }
     }
 

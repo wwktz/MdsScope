@@ -4,6 +4,10 @@
 #include "core/api_auth.hpp"
 #include "core/credential_store.hpp"
 #include "login_dialog.hpp"
+#ifdef Q_OS_MACOS
+#include "ui/macos_keychain_restore.hpp"
+#endif
+
 
 #include <QtConcurrent>
 
@@ -138,6 +142,14 @@ LoginDialog::LoginDialog(QString rootPath, QWidget* parent, QString apiOverride,
     form->addRow(QString(), rememberPassword_);
     layout->addLayout(form);
 
+#ifdef Q_OS_MACOS
+    if (macKeychainNeedsUserAction()) {
+        rememberPassword_->setEnabled(false);
+        MacKeychainRestore::addToDialog(this, layout, QStringLiteral(
+            "Sign in for this session, or allow Keychain access to use and remember saved credentials."));
+    }
+#endif
+
     auto* buttons = new QHBoxLayout;
     buttons->addStretch();
     auto* cancel = new QPushButton("Cancel", this);
@@ -227,6 +239,12 @@ void LoginDialog::tryLogin()
         loginInProgress_ = false;
         loginButton_->setEnabled(true);
         if (result.ok && !result.token.isEmpty()) {
+#ifdef Q_OS_MACOS
+            if (macKeychainNeedsUserAction() && useApiLoginForSession(userName, result.token)) {
+                accept();
+                return;
+            }
+#endif
             CachedAuth auth;
             loadCachedAuth(&auth);
             auth.userName = userName;

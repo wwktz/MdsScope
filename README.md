@@ -152,23 +152,19 @@ run `MdsScope.exe`; no installer or setup wizard is required.
 
 ### Build from Source
 
-To build from source:
-
-Linux:
+On Linux and macOS, configure and build from the repository root.
 
 ```bash
 cmake -S . -B build
 cmake --build build -j
-./build/MdsScope
 ```
 
-macOS:
+If CMake cannot find a Homebrew installation of Qt on macOS, rerun the
+configure step with `cmake -S . -B build -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"`,
+then run the build step above.
 
-```bash
-cmake -S . -B build -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
-cmake --build build -j
-open ./build/MdsScope.app
-```
+From the repository root, launch the local build with `./build/MdsScope` on Linux
+or `open ./build/MdsScope.app` on macOS.
 
 Windows:
 
@@ -178,7 +174,7 @@ cmake --build build --config Release
 .\build\Release\MdsScope.exe
 ```
 
-Install from a source build when needed:
+#### Optional Installation
 
 Linux:
 
@@ -188,26 +184,36 @@ cmake --install build
 
 For non-root Linux installs, the default command-line prefix is `~/.local`.
 
-macOS:
+On macOS, the `app` component installs the GUI bundle in your personal
+Applications folder with the following command.
 
 ```bash
-# GUI app bundle
 cmake --install build --prefix "$HOME/Applications" --component app
+```
 
-# Command-line tools and shared resources
-cmake --install build --prefix "$HOME/.local" --component tools
+For command-line use on macOS, install the
+`tools` component. It places the executables in `bin/` and their resources in
+`share/mdsscope/` under the configured prefix (normally `~/.local` for a user build).
+
+```bash
+cmake --install build --component tools
 ```
 
 ## Configuration
 
-On first run, MdsScope creates a user configuration directory and copies bundled
-templates if it is empty:
+MdsScope stores user configuration in the following directories. It copies the
+bundled templates into `environment/` if that subdirectory has no TOML or
+WebScope configuration files.
 
 ```text
 Linux:   ~/.config/mdsscope/
-macOS:   ~/Library/Application Support/mdsscope/
+macOS:   ~/Library/Application Support/MdsScope/mdsscope/
 Windows: %LOCALAPPDATA%\MdsScope\
 ```
+
+On macOS, the UI settings file (`mdsscope_ui.ini`) lives in the configuration
+directory above. The cache is in `~/Library/Caches/MdsScope/mdsscope/`, with
+the tree and signal indexes under `source_index/`.
 
 ### Configuration Formats
 

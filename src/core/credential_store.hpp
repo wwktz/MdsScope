@@ -11,7 +11,15 @@ enum class CredentialStoreReadResult {
     NotFound,
     Unavailable,
     Error,
+    AccessDenied,
 };
+
+#ifdef Q_OS_MACOS
+bool macKeychainNeedsUserAction();
+bool useMacCredentialForCurrentSession(const QByteArray& payload);
+void beginMacKeychainSession();
+bool authorizeMacKeychainAccess(QString* error);
+#endif
 
 QString credentialStoreName();
 CredentialStoreReadResult readNativeCredential(

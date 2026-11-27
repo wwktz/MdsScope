@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "core/api_auth.hpp"
+#ifdef Q_OS_MACOS
+#include "ui/macos_keychain_restore.hpp"
+#include "ssh/ssh_tunnel_manager.hpp"
+#endif
 #include "core/mds_helpers.hpp"
 #include "ui/visuals.hpp"
 #include "main_window.hpp"
@@ -127,23 +131,45 @@ void MainWindow::latestShot()
     fetchLatestShotAsync(true);
 }
 
+#ifdef Q_OS_MACOS
+bool MainWindow::applyRestoredCredentials()
+{
+    sshTunnelManager_->reloadSettings();
+    updateSshActionIcon();
+    CachedAuth auth;
+    if (loadCachedAuth(&auth) && !auth.token.trimmed().isEmpty() && !tokenExpiresSoon(auth.token)) {
+        applyLoginSuccessStatus("Saved login restored");
+        return true;
+    }
+    updateLoginActionIcon();
+    return false;
+}
+#endif
+
 void MainWindow::openLoginDialog()
 {
-    QString apiUrl;
-    if (!prepareSshUrl(readApiUrl(rootPath_), &apiUrl)) {
+    for (;;) {
+        QString apiUrl;
+        if (!prepareSshUrl(readApiUrl(rootPath_), &apiUrl)) {
+            return;
+        }
+        LoginDialog dialog(rootPath_, this, apiUrl);
+        const int result = dialog.exec();
+#ifdef Q_OS_MACOS
+        if (result == MacKeychainRestore::Restored) {
+            if (applyRestoredCredentials()) {
+                return;
+            }
+            continue;
+        }
+#endif
+        if (result == LoginDialog::LoggedOut) {
+            applyLogoutStatus();
+        } else if (result == QDialog::Accepted) {
+            applyLoginSuccessStatus("Signed in");
+        }
         return;
     }
-    LoginDialog dialog(rootPath_, this, apiUrl);
-    const int result = dialog.exec();
-    if (result == LoginDialog::LoggedOut) {
-        applyLogoutStatus();
-        return;
-    }
-    if (result != QDialog::Accepted) {
-        return;
-    }
-
-    applyLoginSuccessStatus("Login token saved");
 }
 
 void MainWindow::openAboutDialog()

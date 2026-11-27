@@ -495,7 +495,9 @@ void MainWindow::schedulePointSync(PlotWidget* source, double x)
 void MainWindow::buildUi()
 {
     setWindowTitle("MdsScope");
+#ifndef Q_OS_MACOS
     menuBar()->hide();
+#endif
     QAction* zoomModeAction = new QAction("Zoom / Move", this);
     QAction* pointModeAction = new QAction("Point", this);
     connect(zoomModeAction, &QAction::triggered, this, [this] { setInteractionMode(InteractionMode::Zoom); });

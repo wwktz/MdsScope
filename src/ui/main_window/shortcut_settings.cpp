@@ -57,18 +57,19 @@ QVector<ShortcutBinding> defaultShortcutBindings()
     const QKeySequence menuRight = shortcut("Right");
 #endif
 
-#if defined(Q_OS_MACOS) || defined(Q_OS_MAC)
-    // Qt maps Ctrl to Command and Meta to the physical Control key on macOS.
-    // Command+M is reserved by the system for minimizing the window.
+#ifdef Q_OS_MACOS
+    // Qt maps Meta to the physical Control key. Leave Command+M/W to AppKit.
     const QKeySequence maximizePanel = shortcut("Meta+M");
+    const QKeySequence openWebMenu = shortcut("Meta+W");
 #else
     const QKeySequence maximizePanel = shortcut("Ctrl+M");
+    const QKeySequence openWebMenu = shortcut("Ctrl+W");
 #endif
 
     return {
         {ShortcutCommand::OpenFile, "open_file", "General", "Open file", shortcut("Ctrl+O"), {}},
         {ShortcutCommand::OpenRecentFiles, "open_recent_files", "General", "Open recent files", shortcut("Ctrl+Shift+O"), {}},
-        {ShortcutCommand::OpenWebMenu, "open_web_menu", "General", "Open web menu", shortcut("Ctrl+W"), {}},
+        {ShortcutCommand::OpenWebMenu, "open_web_menu", "General", "Open web menu", openWebMenu, {}},
         {ShortcutCommand::Save, "save", "General", "Save", shortcut("Ctrl+S"), {}},
         {ShortcutCommand::GlobalRate, "global_rate", "Global", "Global Rate", shortcut("Ctrl+G, R"), {}},
         {ShortcutCommand::GlobalLayout, "global_layout", "Global", "Layout setup", shortcut("Ctrl+G, L"), {}},
@@ -125,9 +126,15 @@ QVector<ShortcutBinding> loadShortcutBindings(const QString& rootPath)
         if (!settings.contains(binding.id)) {
             continue;
         }
-        const QKeySequence storedSequence = QKeySequence::fromString(
+        QKeySequence storedSequence = QKeySequence::fromString(
             settings.value(binding.id).toString(),
             QKeySequence::PortableText);
+#ifdef Q_OS_MACOS
+        if (binding.command == ShortcutCommand::OpenWebMenu
+            && storedSequence == shortcut("Ctrl+W")) {
+            storedSequence = binding.sequence;
+        }
+#endif
         // Migrate earlier Reset All defaults to the current Reset-then-All
         // sequence while preserving every other customized binding.
         const bool outdatedResetAllDefault =

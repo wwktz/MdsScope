@@ -188,6 +188,35 @@ int main(int argc, char** argv)
             "custom Enter / Activate alternative did not persist");
     }
 
+#ifdef Q_OS_MACOS
+    QTemporaryDir webTemporary;
+    if (!webTemporary.isValid()) {
+        return 1;
+    }
+    for (ShortcutBinding& binding : bindings) {
+        if (binding.command != ShortcutCommand::OpenWebMenu) {
+            continue;
+        }
+        const QKeySequence physicalControlW(QStringLiteral("Meta+W"));
+        ok &= expect(binding.sequence == physicalControlW,
+                     "web menu should leave Command+W available to close the window");
+        binding.sequence = QKeySequence(QStringLiteral("Ctrl+W"));
+        binding.alternative = QKeySequence(QStringLiteral("Alt+U"));
+        saveShortcutBindings(webTemporary.path(), bindings);
+        const auto migrated = loadShortcutBindings(webTemporary.path());
+        const auto* webMenu = bindingFor(migrated, ShortcutCommand::OpenWebMenu);
+        ok &= expect(webMenu && webMenu->sequence == physicalControlW
+                         && webMenu->alternative == binding.alternative,
+                     "old web menu default should migrate and keep the alternative");
+        binding.sequence = QKeySequence(QStringLiteral("Alt+W"));
+        saveShortcutBindings(webTemporary.path(), bindings);
+        const auto custom = loadShortcutBindings(webTemporary.path());
+        const auto* customWebMenu = bindingFor(custom, ShortcutCommand::OpenWebMenu);
+        ok &= expect(customWebMenu && customWebMenu->sequence == binding.sequence,
+                     "custom web menu shortcuts should survive migration");
+    }
+#endif
+
     QTemporaryDir legacyTemporary;
     ok &= expect(legacyTemporary.isValid(),
                  "could not create legacy settings directory");

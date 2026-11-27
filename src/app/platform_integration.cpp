@@ -223,6 +223,10 @@ void applyPlatformWindowIntegration(QWidget* window)
         configureWindowsWindowIcon(
             reinterpret_cast<HWND>(window->winId()));
     }
+#elif defined(Q_OS_MACOS)
+    if (window) {
+        configureMacMainWindow(*window);
+    }
 #else
     Q_UNUSED(window);
 #endif

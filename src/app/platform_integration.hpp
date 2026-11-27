@@ -3,7 +3,14 @@
 
 #pragma once
 
+#include <QtGlobal>
+
 class QWidget;
+
+#ifdef Q_OS_MACOS
+void installMacWindowMenu();
+void configureMacMainWindow(QWidget& window);
+#endif
 
 void preparePlatformProcess();
 void installPlatformApplicationIntegration();

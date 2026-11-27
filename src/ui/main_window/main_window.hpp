@@ -84,6 +84,9 @@ private:
     bool prepareSshLayout(const LayoutConfig& source, LayoutConfig* prepared);
     bool prepareSshUrl(const QString& source, QString* prepared);
     void updateSshActionIcon();
+#ifdef Q_OS_MACOS
+    bool applyRestoredCredentials();
+#endif
     void openAboutDialog();
     void applyLoginSuccessStatus(const QString& statusText);
     void applyLogoutStatus();

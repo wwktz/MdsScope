@@ -6,3 +6,4 @@ resources/environment/*
 !resources/environment/init.webscp
 output/
 /release-note.md
+.DS_Store

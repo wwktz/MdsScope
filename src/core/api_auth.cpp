@@ -98,8 +98,13 @@ bool loadCachedAuth(CachedAuth* auth)
     }
 
     QByteArray payload;
-    if (readNativeCredential(&payload)
-            == CredentialStoreReadResult::Found
+    const auto result = readNativeCredential(&payload);
+#ifdef Q_OS_MACOS
+    if (result != CredentialStoreReadResult::Found && result != CredentialStoreReadResult::NotFound) {
+        return false;
+    }
+#endif
+    if (result == CredentialStoreReadResult::Found
         && deserializeAuthPayload(payload, auth)) {
         return true;
     }
@@ -109,16 +114,13 @@ bool loadCachedAuth(CachedAuth* auth)
         return false;
     }
 
-    if (writeNativeCredential(
-            serializeAuthPayload(*auth))) {
+    if (writeNativeCredential(serializeAuthPayload(*auth))) {
         removeLegacyAuthPayload();
     }
     return true;
 }
 
-bool saveCachedAuth(
-    const CachedAuth& auth,
-    QString* error)
+bool saveCachedAuth(const CachedAuth& auth, QString* error)
 {
     const QByteArray payload = serializeAuthPayload(auth);
     QString nativeError;
@@ -126,10 +128,12 @@ bool saveCachedAuth(
         removeLegacyAuthPayload();
         return true;
     }
+#ifndef Q_OS_MACOS
     if (legacyAuthCacheExists()
         && writeLegacyAuthPayload(payload)) {
         return true;
     }
+#endif
     if (error) {
         *error = nativeError.isEmpty()
                      ? QStringLiteral(
@@ -140,13 +144,45 @@ bool saveCachedAuth(
     return false;
 }
 
+#ifdef Q_OS_MACOS
+bool useApiLoginForSession(const QString& userName, const QString& token)
+{
+    CachedAuth auth;
+    auth.userName = userName;
+    auth.token = token;
+    return useMacCredentialForCurrentSession(serializeAuthPayload(auth));
+}
+#endif
+
+bool acceptRenewedApiAuth(const CachedAuth& auth)
+{
+    if (saveCachedAuth(auth)) {
+        return true;
+    }
+#ifdef Q_OS_MACOS
+    // A read grant can restore an account even when updating the Keychain
+    // would need another grant. Keep the renewed token until this app exits.
+    return useMacCredentialForCurrentSession(serializeAuthPayload(auth));
+#else
+    return false;
+#endif
+}
+
 bool clearCachedApiAuth()
 {
+#ifdef Q_OS_MACOS
+    if (macKeychainNeedsUserAction()) {
+        return useMacCredentialForCurrentSession({});
+    }
+#endif
     CachedAuth auth;
     if (!loadCachedAuth(&auth)) {
         QByteArray payload;
         const CredentialStoreReadResult nativeResult =
             readNativeCredential(&payload);
+        if (nativeResult == CredentialStoreReadResult::AccessDenied) {
+            return false;
+        }
         const bool nativeRemoved =
             nativeResult == CredentialStoreReadResult::NotFound
             || (nativeResult
