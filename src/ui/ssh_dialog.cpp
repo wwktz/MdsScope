@@ -6,8 +6,6 @@
 #include "ui/macos_keychain_restore.hpp"
 #endif
 
-#include "core/api_auth.hpp"
-#include "core/credential_store.hpp"
 #include "ssh/ssh_tunnel_manager.hpp"
 
 #include <QComboBox>
@@ -31,11 +29,11 @@ SshDialog::SshDialog(SshTunnelManager* manager, QWidget* parent)
     setModal(true);
     setMinimumWidth(460);
 
-    CachedAuth auth;
-    const bool hasCachedAuth = loadCachedAuth(&auth);
-    if (!hasCachedAuth || auth.ssh.host.trimmed().isEmpty()) {
-        auth.ssh.mode = SshMode::Auto;
-        auth.ssh.port = 22;
+    bool needsAuthorization = false;
+    auto settings = loadSshSettings(&needsAuthorization);
+    if (settings.host.trimmed().isEmpty() && settings.mode == SshMode::Disabled) {
+        settings.mode = SshMode::Auto;
+        settings.port = 22;
     }
 
     auto* layout = new QVBoxLayout(this);
@@ -50,18 +48,18 @@ SshDialog::SshDialog(SshTunnelManager* manager, QWidget* parent)
     modeCombo_->addItem(QStringLiteral("Disabled"), static_cast<int>(SshMode::Disabled));
     modeCombo_->addItem(QStringLiteral("Automatic fallback"), static_cast<int>(SshMode::Auto));
     modeCombo_->addItem(QStringLiteral("Always use SSH"), static_cast<int>(SshMode::Always));
-    modeCombo_->setCurrentIndex(std::max(0, modeCombo_->findData(static_cast<int>(auth.ssh.mode))));
-    hostEdit_ = new QLineEdit(auth.ssh.host, this);
+    modeCombo_->setCurrentIndex(std::max(0, modeCombo_->findData(static_cast<int>(settings.mode))));
+    hostEdit_ = new QLineEdit(settings.host, this);
     hostEdit_->setPlaceholderText(QStringLiteral("SSH host, IP, or ~/.ssh/config alias"));
     portSpin_ = new QSpinBox(this);
     portSpin_->setRange(1, 65535);
-    portSpin_->setValue(auth.ssh.port > 0 ? auth.ssh.port : 22);
-    userEdit_ = new QLineEdit(auth.ssh.user, this);
+    portSpin_->setValue(settings.port > 0 ? settings.port : 22);
+    userEdit_ = new QLineEdit(settings.user, this);
     userEdit_->setPlaceholderText(QStringLiteral("Optional when defined by SSH config"));
-    passwordEdit_ = new QLineEdit(auth.ssh.password, this);
+    passwordEdit_ = new QLineEdit(settings.password, this);
     passwordEdit_->setEchoMode(QLineEdit::Password);
     passwordEdit_->setPlaceholderText(QStringLiteral("Optional: use password authentication"));
-    identityEdit_ = new QLineEdit(auth.ssh.identityFile, this);
+    identityEdit_ = new QLineEdit(settings.identityFile, this);
     identityEdit_->setPlaceholderText(QStringLiteral("Empty: use default SSH keys / ssh-agent"));
     auto* identityRow = new QWidget(this);
     auto* identityLayout = new QHBoxLayout(identityRow);
@@ -78,6 +76,16 @@ SshDialog::SshDialog(SshTunnelManager* manager, QWidget* parent)
     form->addRow(QStringLiteral("Identity file"), identityRow);
     layout->addLayout(form);
 
+#ifdef Q_OS_MACOS
+    const auto clearSavedPassword = [this] {
+        if (!passwordEdit_->isModified()) {
+            passwordEdit_->clear();
+        }
+    };
+    connect(hostEdit_, &QLineEdit::textEdited, this, clearSavedPassword);
+    connect(userEdit_, &QLineEdit::textEdited, this, clearSavedPassword);
+    connect(portSpin_, &QSpinBox::valueChanged, this, clearSavedPassword);
+#endif
     connect(passwordEdit_, &QLineEdit::textEdited, this, [this](const QString& text) {
         if (!text.isEmpty()) {
             identityEdit_->clear();
@@ -108,14 +116,10 @@ SshDialog::SshDialog(SshTunnelManager* manager, QWidget* parent)
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
     testButton_ = buttons->addButton(QStringLiteral("Test Connection"), QDialogButtonBox::ActionRole);
 #ifdef Q_OS_MACOS
-    if (macKeychainNeedsUserAction()) {
+    if (needsAuthorization) {
         MacKeychainRestore::addToDialog(this, layout, QStringLiteral(
-            "Allow Keychain access to view or change your saved SSH settings."));
-        for (int row = 0; row < form->rowCount(); ++row) {
-            form->itemAt(row, QFormLayout::FieldRole)->widget()->setEnabled(false);
-        }
-        testButton_->setEnabled(false);
-        buttons->button(QDialogButtonBox::Save)->setEnabled(false);
+            "Enter a new password or leave it empty to use SSH keys. "
+            "To retrieve the old settings, choose Use Saved Credentials."), authorizeMacSshSettings);
     }
 #endif
     layout->addWidget(buttons);
@@ -162,19 +166,12 @@ bool SshDialog::validateSettings(const SshSettings& settings)
 
 bool SshDialog::saveSettings(const SshSettings& settings)
 {
-    CachedAuth auth;
-    loadCachedAuth(&auth);
-    auth.ssh = settings;
     QString saveError;
-    if (!saveCachedAuth(auth, &saveError)) {
+    if (!storeSshSettings(settings, &saveError)) {
         QMessageBox::warning(
             this,
             QStringLiteral("SSH Remote Access"),
-            QStringLiteral(
-                "Could not save SSH settings to %1: %2")
-                .arg(
-                    credentialStoreName(),
-                    saveError));
+            saveError);
         return false;
     }
     manager_->disconnectAll();
@@ -185,9 +182,14 @@ bool SshDialog::saveSettings(const SshSettings& settings)
 void SshDialog::testConnection()
 {
     const SshSettings settings = currentSettings();
-    if (!validateSettings(settings) || !saveSettings(settings)) {
+    if (!validateSettings(settings)) {
         return;
     }
+#ifndef Q_OS_MACOS
+    if (!saveSettings(settings)) {
+        return;
+    }
+#endif
     if (settings.mode == SshMode::Disabled) {
         statusLabel_->setText(QStringLiteral("SSH is disabled."));
         statusLabel_->show();
@@ -197,7 +199,12 @@ void SshDialog::testConnection()
     statusLabel_->setText(QStringLiteral("Testing SSH login..."));
     statusLabel_->show();
     QString error;
+#ifdef Q_OS_MACOS
+    SshTunnelManager testManager;
+    const bool ok = testManager.testConnection(settings, &error);
+#else
     const bool ok = manager_->testConnection(settings, &error);
+#endif
     statusLabel_->setText(ok ? QStringLiteral("SSH login succeeded.") : error);
     statusLabel_->setStyleSheet(ok ? QStringLiteral("color: #15803d;") : QStringLiteral("color: #b91c1c;"));
     testButton_->setEnabled(true);

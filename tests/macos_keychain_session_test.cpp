@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "core/credential_store.hpp"
+#include "core/app_paths.hpp"
+#include "core/ssh_settings.hpp"
 
 #include "ui/login_dialog.hpp"
 #include "ui/main_window/main_window.hpp"
@@ -10,12 +12,26 @@
 #include <QAction>
 #include <QApplication>
 #include <QFile>
+#include <QDialogButtonBox>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QStandardPaths>
+#include <QSettings>
+#include <QUuid>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <Security/Security.h>
 
 namespace {
+QHash<QString, QByteArray> sshPasswords;
+QString sshAccount(CFDictionaryRef query)
+{
+    const auto service = CFDictionaryGetValue(query, kSecAttrService);
+    if (!service || !CFEqual(service, CFSTR("org.mdsscope.ssh.password"))) {
+        return {};
+    }
+    return QString::fromCFString(static_cast<CFStringRef>(CFDictionaryGetValue(query, kSecAttrAccount)));
+}
 int lookups = 0;
 int interactiveLookups = 0;
 int updates = 0;
@@ -43,14 +59,37 @@ OSStatus SecItemUpdate(CFDictionaryRef, CFDictionaryRef)
     return uiAllowed ? errSecSuccess : errSecInteractionNotAllowed;
 }
 
-OSStatus SecItemDelete(CFDictionaryRef)
+OSStatus SecItemAdd(CFDictionaryRef query, CFTypeRef*)
 {
+    const QString account = sshAccount(query);
+    if (account.isEmpty() || uiAllowed) {
+        return errSecParam;
+    }
+    const auto data = static_cast<CFDataRef>(CFDictionaryGetValue(query, kSecValueData));
+    sshPasswords.insert(account, QByteArray::fromCFData(data));
+    return errSecSuccess;
+}
+
+OSStatus SecItemDelete(CFDictionaryRef query)
+{
+    const QString account = sshAccount(query);
+    if (!account.isEmpty()) {
+        return sshPasswords.remove(account) ? errSecSuccess : errSecItemNotFound;
+    }
     ++deletions;
     return uiAllowed ? errSecSuccess : errSecInteractionNotAllowed;
 }
 
-OSStatus SecItemCopyMatching(CFDictionaryRef, CFTypeRef* result)
+OSStatus SecItemCopyMatching(CFDictionaryRef query, CFTypeRef* result)
 {
+    const QString account = sshAccount(query);
+    if (!account.isEmpty()) {
+        if (!sshPasswords.contains(account)) {
+            return errSecItemNotFound;
+        }
+        *result = sshPasswords.value(account).toCFData();
+        return errSecSuccess;
+    }
     ++lookups;
     if (uiAllowed) {
         ++interactiveLookups;
@@ -80,6 +119,18 @@ static bool openToolbarDialog(MainWindow& window, const QString& actionText)
             if (dialog) {
                 opened = actionText == "Login" ? qobject_cast<LoginDialog*>(dialog) != nullptr
                                                : qobject_cast<SshDialog*>(dialog) != nullptr;
+                if (auto* ssh = qobject_cast<SshDialog*>(dialog)) {
+                    for (auto* field : ssh->findChildren<QLineEdit*>()) {
+                        opened = opened && field->isEnabled();
+                    }
+                    auto* buttons = ssh->findChild<QDialogButtonBox*>();
+                    opened = opened && buttons && buttons->button(QDialogButtonBox::Save)->isEnabled();
+                    for (auto* button : ssh->findChildren<QPushButton*>()) {
+                        if (button->text() == "Test Connection") {
+                            opened = opened && button->isEnabled();
+                        }
+                    }
+                }
                 dialog->reject();
             }
         });
@@ -96,6 +147,8 @@ int main(int argc, char** argv)
     QStandardPaths::setTestModeEnabled(true);
     app.setOrganizationName("MdsScopeTests");
     app.setApplicationName("macos_keychain_session_test");
+    const auto profile = "mdsscope-test-" + QUuid::createUuid().toByteArray(QUuid::WithoutBraces);
+    qputenv("MDSSCOPE_CREDENTIAL_PROFILE", profile);
     beginMacKeychainSession();
     if (interactiveLookups != 0 || !uiAllowed || !macKeychainNeedsUserAction()) {
         qCritical("Startup must defer authorization and restore the native UI policy");
@@ -125,6 +178,26 @@ int main(int argc, char** argv)
             return 1;
         }
     }
+    SshSettings replacement;
+    replacement.mode = SshMode::Always;
+    replacement.host = "ssh-fixture";
+    replacement.user = "fixture-user";
+    replacement.password = "fixture-password";
+    bool blocked = true;
+    if (!storeSshSettings(replacement, &error)
+        || loadSshSettings(&blocked).password != replacement.password || blocked
+        || !macKeychainNeedsUserAction() || sshPasswords.size() != 1 || interactiveLookups != 0) {
+        qCritical("Saving a new SSH connection must work independently of the protected login");
+        return 1;
+    }
+    replacement.host = "new-ssh-fixture";
+    replacement.password.clear();
+    if (!storeSshSettings(replacement, &error) || loadSshSettings(&blocked).host != replacement.host
+        || blocked || !sshPasswords.isEmpty()) {
+        qCritical("Replacing password authentication with SSH keys must retire the SSH-only secret");
+        return 1;
+    }
+    QSettings(uiSettingsPath({}), QSettings::IniFormat).remove("ssh/connection-" + profile.toHex());
     if (!useMacCredentialForCurrentSession("session token")
         || readNativeCredential(&payload) != CredentialStoreReadResult::Found || payload != "session token"
         || writeNativeCredential("overwrite") || removeNativeCredential() || updates || deletions) {

@@ -129,6 +129,7 @@ if(WIN32)
 elseif(APPLE)
     set(MDSSCOPE_CREDENTIAL_STORE_SOURCE
         src/core/credential_store_macos.cpp
+        src/core/macos_ssh_settings.cpp
     )
 elseif(UNIX)
     set(MDSSCOPE_CREDENTIAL_STORE_SOURCE
@@ -415,10 +416,33 @@ if(APPLE)
         MACOSX_BUNDLE_COPYRIGHT "Copyright 2026 Weikang Wang"
         INSTALL_RPATH "@executable_path/../Frameworks"
     )
-    if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
+    set(MDS_SCOPE_MACOS_SIGNING_IDENTITY "auto" CACHE STRING
+        "Local macOS signing identity (auto, - for ad-hoc, or a certificate name or SHA-1)")
+    set(mac_signing_identity "${MDS_SCOPE_MACOS_SIGNING_IDENTITY}")
+    if(mac_signing_identity STREQUAL "auto")
+        set(mac_signing_identity "-")
+        set(local_identity_file "$ENV{HOME}/Library/Application Support/MdsScope/build-signing-identity.txt")
+        if(NOT MDS_SCOPE_DEPLOY_RUNTIME AND EXISTS "${local_identity_file}")
+            file(READ "${local_identity_file}" mac_signing_identity)
+            string(STRIP "${mac_signing_identity}" mac_signing_identity)
+            string(LENGTH "${mac_signing_identity}" fingerprint_length)
+            if(NOT fingerprint_length EQUAL 40 OR NOT mac_signing_identity MATCHES "^[a-fA-F0-9]+$")
+                message(FATAL_ERROR "Expected a certificate SHA-1 fingerprint in ${local_identity_file}")
+            endif()
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${local_identity_file}")
+        endif()
+    endif()
+    if(CMAKE_GENERATOR STREQUAL "Xcode")
+        if(NOT mac_signing_identity STREQUAL "-")
+            set_target_properties(MdsScope PROPERTIES
+                XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY "${mac_signing_identity}")
+        endif()
+    else()
         # Seal the complete local bundle, including resource-only rebuilds.
         set(mac_bundle_contents "$<TARGET_BUNDLE_CONTENT_DIR:MdsScope>")
-        set(mac_bundle_inputs "${mac_bundle_contents}/Info.plist")
+        set(mac_signing_identity_file "${CMAKE_CURRENT_BINARY_DIR}/mdsscope-signing-identity.txt")
+        file(GENERATE OUTPUT "${mac_signing_identity_file}" CONTENT "${mac_signing_identity}\n")
+        set(mac_bundle_inputs "${mac_bundle_contents}/Info.plist" "${mac_signing_identity_file}")
         foreach(resource IN LISTS MDS_SCOPE_MACOS_RESOURCE_FILES)
             get_source_file_property(location "${resource}" MACOSX_PACKAGE_LOCATION)
             get_filename_component(filename "${resource}" NAME)
@@ -426,7 +450,7 @@ if(APPLE)
         endforeach()
         set_property(TARGET MdsScope APPEND PROPERTY LINK_DEPENDS "${mac_bundle_inputs}")
         add_custom_command(TARGET MdsScope POST_BUILD
-            COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:MdsScope>"
+            COMMAND /usr/bin/codesign --force --sign "${mac_signing_identity}" "$<TARGET_BUNDLE_DIR:MdsScope>"
             VERBATIM
         )
     endif()
@@ -607,10 +631,15 @@ if(UNIX AND NOT APPLE)
 endif()
 
 if(APPLE)
-    install(TARGETS MdsScope
-        BUNDLE DESTINATION .
-        COMPONENT app
-    )
+    if(MDS_SCOPE_DEPLOY_RUNTIME)
+        install(TARGETS MdsScope BUNDLE DESTINATION . COMPONENT app)
+    else()
+        # A local build already points to the installed Qt libraries. Copy the
+        # signed bundle intact so installation does not rewrite its Mach-O rpaths.
+        install(DIRECTORY "$<TARGET_BUNDLE_DIR:MdsScope>"
+            DESTINATION . USE_SOURCE_PERMISSIONS COMPONENT app
+        )
+    endif()
     install(PROGRAMS "$<TARGET_FILE:MdsScope>"
         DESTINATION ${CMAKE_INSTALL_BINDIR}
         RENAME MdsScope

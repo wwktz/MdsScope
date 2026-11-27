@@ -29,9 +29,26 @@ int runMdsScopeApplication(int argc, char* argv[])
         QCoreApplication::setApplicationName("mdsscope");
         QCoreApplication::setOrganizationName("MdsScope");
         QCoreApplication helper(argc, argv);
-        CachedAuth auth;
-        if (loadCachedAuth(&auth) && !auth.ssh.password.isEmpty()) {
-            QTextStream(stdout) << auth.ssh.password << Qt::endl;
+#ifdef Q_OS_MACOS
+        const QString testId = qEnvironmentVariable("MDSSCOPE_SSH_TEST_SECRET");
+        if (!testId.isEmpty()) {
+            QByteArray password;
+            if (!readMacSshSecret(testId, true, &password)) {
+                return 1;
+            }
+            QTextStream(stdout) << QString::fromUtf8(password) << Qt::endl;
+            return 0;
+        }
+#endif
+        const auto settings = loadSshSettings();
+#ifdef Q_OS_MACOS
+        // Settings may have changed after the SSH process was launched.
+        if (qEnvironmentVariable("MDSSCOPE_SSH_DESTINATION") != macSshDestination(settings)) {
+            return 1;
+        }
+#endif
+        if (!settings.password.isEmpty()) {
+            QTextStream(stdout) << settings.password << Qt::endl;
             return 0;
         }
         return 1;

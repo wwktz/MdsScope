@@ -166,6 +166,19 @@ then run the build step above.
 From the repository root, launch the local build with `./build/MdsScope` on Linux
 or `open ./build/MdsScope.app` on macOS.
 
+For local macOS development, you can keep a consistent signing identity across
+rebuilds without a paid Apple Developer membership. In Keychain Access, use
+**Certificate Assistant → Create a Certificate**, choose **Self Signed Root**
+and **Code Signing**, and give it a name such as `MdsScope Local`. Configure
+the build with `-DMDS_SCOPE_MACOS_SIGNING_IDENTITY="MdsScope Local"` and keep
+using the same certificate. To reuse it in fresh local builds, save its public
+SHA-1 fingerprint in `~/Library/Application Support/MdsScope/build-signing-identity.txt`.
+Without a configured identity, local builds use an ad-hoc signature tied to one build.
+Reopening the same authorized build can reuse saved credentials silently. With a
+self-signed certificate, macOS may ask for Keychain access again after the
+executable changes, even when both builds use the same certificate.
+See [Apple’s code signing guide](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html).
+
 Windows:
 
 ```powershell
@@ -279,9 +292,12 @@ On Windows source builds, use the executable under `build\Release`:
 
 ### Credential Storage
 
-MdsScope stores API credentials and SSH settings in the operating system's
-native credential service: Linux Secret Service, macOS Keychain, or Windows
-Credential Manager.
+MdsScope keeps API credentials and SSH passwords in the operating system’s
+credential service (Linux Secret Service, macOS Keychain, or Windows Credential
+Manager). On macOS, SSH host, port, username, mode and identity-file path are
+stored in the user configuration so they can be edited even if a saved
+password requires Keychain authorization. **Test Connection** tries the values
+in the form. **Save** makes them the active SSH settings.
 
 Existing `auth.cache` data is migrated and removed only after a successful
 native-store commit; new installations do not create it.

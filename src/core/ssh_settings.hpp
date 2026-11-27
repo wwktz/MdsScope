@@ -19,3 +19,10 @@ struct SshSettings {
     QString password;
     QString identityFile;
 };
+
+SshSettings loadSshSettings(bool* needsAuthorization = nullptr);
+bool storeSshSettings(const SshSettings& settings, QString* error);
+#ifdef Q_OS_MACOS
+bool authorizeMacSshSettings(QString* error);
+QString macSshDestination(const SshSettings& settings);
+#endif

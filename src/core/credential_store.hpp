@@ -19,6 +19,10 @@ bool macKeychainNeedsUserAction();
 bool useMacCredentialForCurrentSession(const QByteArray& payload);
 void beginMacKeychainSession();
 bool authorizeMacKeychainAccess(QString* error);
+QString createMacSshSecret(const QByteArray& value, bool testing, QString* error);
+bool readMacSshSecret(const QString& id, bool testing, QByteArray* data, bool authorize = false,
+                      QString* error = nullptr);
+void removeMacSshSecret(const QString& id, bool testing);
 #endif
 
 QString credentialStoreName();

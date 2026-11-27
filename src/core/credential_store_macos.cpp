@@ -6,6 +6,7 @@
 #include <QByteArray>
 #include <QMutex>
 #include <QScopeGuard>
+#include <QUuid>
 
 #include <optional>
 
@@ -59,7 +60,8 @@ QByteArray profileName()
                : profile;
 }
 
-CFMutableDictionaryRef createBaseQuery()
+CFMutableDictionaryRef createBaseQuery(CFStringRef service = CFSTR("org.mdsscope.credentials"),
+                                       const QByteArray& accountName = profileName())
 {
     auto* query = CFDictionaryCreateMutable(
         kCFAllocatorDefault,
@@ -70,18 +72,15 @@ CFMutableDictionaryRef createBaseQuery()
         return nullptr;
     }
 
-    const CfOwner service(
-        createString(
-            QByteArrayLiteral("org.mdsscope.credentials")));
-    const CfOwner account(createString(profileName()));
-    if (!service.get() || !account.get()) {
+    const CfOwner account(createString(accountName));
+    if (!account.get()) {
         CFRelease(query);
         return nullptr;
     }
     CFDictionarySetValue(
         query, kSecClass, kSecClassGenericPassword);
     CFDictionarySetValue(
-        query, kSecAttrService, service.get());
+        query, kSecAttrService, service);
     CFDictionarySetValue(
         query, kSecAttrAccount, account.get());
     return query;
@@ -134,7 +133,9 @@ KeychainSession session;
 CredentialStoreReadResult readKeychainItem(
     QByteArray* payload,
     QString* error,
-    bool allowAuthorization)
+    bool allowAuthorization,
+    CFStringRef service = CFSTR("org.mdsscope.credentials"),
+    const QByteArray& account = profileName())
 {
     if (!payload) {
         if (error) {
@@ -143,7 +144,7 @@ CredentialStoreReadResult readKeychainItem(
         return CredentialStoreReadResult::Error;
     }
 
-    const CfOwner query(createBaseQuery());
+    const CfOwner query(createBaseQuery(service, account));
     if (!query.get()) {
         if (error) {
             *error =
@@ -370,4 +371,56 @@ bool removeNativeCredential(QString* error)
         session.error.clear();
     }
     return true;
+}
+
+namespace {
+CFStringRef sshSecretService(bool testing)
+{
+    return testing ? CFSTR("org.mdsscope.ssh.test") : CFSTR("org.mdsscope.ssh.password");
+}
+
+QByteArray sshAccount(const QString& id)
+{
+    return profileName().toHex() + '/' + id.toUtf8();
+}
+}
+
+QString createMacSshSecret(const QByteArray& value, bool testing, QString* error)
+{
+    QMutexLocker lock(&session.mutex);
+    const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const CfOwner query(createBaseQuery(sshSecretService(testing), sshAccount(id)));
+    const CfOwner data(CFDataCreate(nullptr, reinterpret_cast<const UInt8*>(value.constData()), value.size()));
+    if (!query.get() || !data.get()) {
+        setStatusError(error, errSecAllocate, QStringLiteral("Keychain save"));
+        return {};
+    }
+    auto* item = static_cast<CFMutableDictionaryRef>(const_cast<void*>(query.get()));
+    CFDictionarySetValue(item, kSecValueData, data.get());
+    const OSStatus status = withoutKeychainUI([&] { return SecItemAdd(item, nullptr); });
+    if (status != errSecSuccess) {
+        setStatusError(error, status, QStringLiteral("Keychain save"));
+        return {};
+    }
+    return id;
+}
+
+bool readMacSshSecret(const QString& id, bool testing, QByteArray* data, bool authorize, QString* error)
+{
+    QMutexLocker lock(&session.mutex);
+    return !QUuid(id).isNull()
+           && readKeychainItem(data, error, authorize, sshSecretService(testing), sshAccount(id))
+                  == CredentialStoreReadResult::Found;
+}
+
+void removeMacSshSecret(const QString& id, bool testing)
+{
+    if (QUuid(id).isNull()) {
+        return;
+    }
+    QMutexLocker lock(&session.mutex);
+    const CfOwner query(createBaseQuery(sshSecretService(testing), sshAccount(id)));
+    if (query.get()) {
+        withoutKeychainUI([&] { return SecItemDelete(static_cast<CFDictionaryRef>(query.get())); });
+    }
 }

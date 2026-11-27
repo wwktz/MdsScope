@@ -266,6 +266,26 @@ ApiLoginResult requestApiToken(const QString& api,
     return result;
 }
 
+#ifndef Q_OS_MACOS
+SshSettings loadSshSettings(bool* needsAuthorization)
+{
+    if (needsAuthorization) {
+        *needsAuthorization = false;
+    }
+    CachedAuth auth;
+    loadCachedAuth(&auth);
+    return auth.ssh;
+}
+
+bool storeSshSettings(const SshSettings& settings, QString* error)
+{
+    CachedAuth auth;
+    loadCachedAuth(&auth);
+    auth.ssh = settings;
+    return saveCachedAuth(auth, error);
+}
+#endif
+
 QString firstShotLikeText(const QString& text)
 {
     static const QRegularExpression re(R"(\b\d{4,8}\b)");

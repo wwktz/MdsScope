@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "ssh_tunnel_manager.hpp"
-#include "core/api_auth.hpp"
+#include "core/credential_store.hpp"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -100,8 +100,7 @@ SshTunnelManager::~SshTunnelManager()
 
 void SshTunnelManager::reloadSettings()
 {
-    CachedAuth auth;
-    settings_ = loadCachedAuth(&auth) ? auth.ssh : SshSettings{};
+    settings_ = loadSshSettings(&needsPasswordAccess_);
     if (settings_.mode == SshMode::Disabled || settings_.host.trimmed().isEmpty()) {
         setState(State::Unconfigured);
     } else if (tunnels_.isEmpty()) {
@@ -233,6 +232,10 @@ void SshTunnelManager::configureAskPass(QProcess* process, const SshSettings& se
         environment.remove(QStringLiteral("GIO_EXTRA_MODULES"));
         environment.remove(QStringLiteral("GIO_USE_VFS"));
     }
+#ifdef Q_OS_MACOS
+    environment.remove(QStringLiteral("MDSSCOPE_SSH_TEST_SECRET"));
+    environment.insert(QStringLiteral("MDSSCOPE_SSH_DESTINATION"), macSshDestination(settings));
+#endif
     if (!settings.password.isEmpty()) {
         const QString portableLauncher = environment.value(QStringLiteral("MDSSCOPE_PORTABLE_LAUNCHER"));
         environment.insert(QStringLiteral("SSH_ASKPASS"),
@@ -253,11 +256,30 @@ bool SshTunnelManager::testConnection(const SshSettings& settings, QString* erro
         *error = QStringLiteral("SSH host is required.");
         return false;
     }
+#ifdef Q_OS_MACOS
+    // An askpass process cannot see the dialog's memory. Give this test its
+    // own short-lived Keychain entry and pass only its identifier to OpenSSH.
+    QString testId;
+    if (!settings.password.isEmpty()) {
+        testId = createMacSshSecret(settings.password.toUtf8(), true, error);
+        if (testId.isEmpty()) {
+            return false;
+        }
+    }
+    const auto cleanup = qScopeGuard([&] { removeMacSshSecret(testId, true); });
+#endif
     setState(State::Connecting, QStringLiteral("Testing SSH connection..."));
     QString lastError;
     for (const int connectTimeoutSeconds : kSshConnectTimeoutSeconds) {
         QProcess process;
         configureAskPass(&process, settings);
+#ifdef Q_OS_MACOS
+        if (!testId.isEmpty()) {
+            auto env = process.processEnvironment();
+            env.insert(QStringLiteral("MDSSCOPE_SSH_TEST_SECRET"), testId);
+            process.setProcessEnvironment(env);
+        }
+#endif
         QStringList args = commonArguments(settings, false, connectTimeoutSeconds);
         args << sshTarget(settings) << QStringLiteral("true");
         process.start(QStringLiteral("ssh"), args);
@@ -308,6 +330,11 @@ bool SshTunnelManager::ensureTunnel(const QString& endpoint, QString* localEndpo
         return true;
     }
 
+    if (needsPasswordAccess_) {
+        *error = QStringLiteral("Enter or restore the password in SSH Remote Access.");
+        setState(State::Error, *error);
+        return false;
+    }
     QString remoteHost;
     int remotePort = 8000;
     if (!splitEndpoint(endpoint, &remoteHost, &remotePort)) {

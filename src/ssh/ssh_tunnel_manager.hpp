@@ -69,6 +69,7 @@ private:
     void setState(State state, const QString& detail = {});
 
     SshSettings settings_;
+    bool needsPasswordAccess_ = false;
     State state_ = State::Unconfigured;
     QString lastError_;
     QHash<QString, Tunnel> tunnels_;

@@ -13,7 +13,8 @@
 namespace MacKeychainRestore {
 constexpr int Restored = 100;
 
-inline void addToDialog(QDialog* dialog, QVBoxLayout* layout, const QString& message)
+inline void addToDialog(QDialog* dialog, QVBoxLayout* layout, const QString& message,
+                        bool (*authorize)(QString*) = authorizeMacKeychainAccess)
 {
     auto* label = new QLabel(message, dialog);
     label->setWordWrap(true);
@@ -21,9 +22,9 @@ inline void addToDialog(QDialog* dialog, QVBoxLayout* layout, const QString& mes
     restore->setAutoDefault(false);
     layout->addWidget(label);
     layout->addWidget(restore, 0, Qt::AlignLeft);
-    QObject::connect(restore, &QPushButton::clicked, dialog, [dialog, label, message] {
+    QObject::connect(restore, &QPushButton::clicked, dialog, [dialog, label, message, authorize] {
         QString error;
-        if (authorizeMacKeychainAccess(&error)) {
+        if (authorize(&error)) {
             dialog->done(Restored);
         } else {
             label->setText(message + QLatin1Char(' ') + error);
