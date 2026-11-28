@@ -14,7 +14,6 @@
 #include "user_preferences.hpp"
 #include "ssh/ssh_tunnel_manager.hpp"
 
-#include <QAbstractSpinBox>
 #include <QAbstractItemView>
 #include <QAction>
 #include <QApplication>
@@ -40,6 +39,9 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStatusBar>
+#ifdef Q_OS_MACOS
+#include <QStyleFactory>
+#endif
 #include <QtConcurrentRun>
 #include <QToolBar>
 #include <QToolButton>
@@ -1279,22 +1281,6 @@ void MainWindow::openCustomizeDialog()
     FontSettings& fonts = fontSettings_;
     QDialog dialog(this);
     dialog.setWindowTitle("Customize Appearance");
-    if (QApplication::palette().color(QPalette::Window).lightness() >= 128) {
-        dialog.setStyleSheet(
-            "QDialog { background: #f6f6f6; color: #111827; }"
-            "QLabel { background: transparent; color: #111827; }"
-            "QSpinBox, QFontComboBox, QComboBox {"
-            "  background: #ffffff;"
-            "  color: #111827;"
-            "  border: 1px solid #cbd5e1;"
-            "  border-radius: 3px;"
-            "  padding: 3px 6px;"
-            "  selection-background-color: #2563eb;"
-            "  selection-color: #ffffff;"
-            "}"
-            "QSpinBox:focus, QFontComboBox:focus, QComboBox:focus { border-color: #2563eb; }"
-            "QSpinBox::up-button, QSpinBox::down-button { background: transparent; border: none; width: 16px; }");
-    }
     auto* layout = new QFormLayout(&dialog);
     auto* family = new QFontComboBox(&dialog);
     family->setCurrentFont(QFont(fonts.family));
@@ -1303,10 +1289,17 @@ void MainWindow::openCustomizeDialog()
     auto* unitSize = new QSpinBox(&dialog);
     auto* uiSize = new QSpinBox(&dialog);
     auto* iconSize = new QComboBox(&dialog);
-    for (QSpinBox* box : {legendSize, axisSize, unitSize, uiSize}) {
+    const auto sizes = {legendSize, axisSize, unitSize, uiSize};
+#ifdef Q_OS_MACOS
+    // The native stepper ignores the app palette when its theme differs from macOS.
+    if (auto* style = QStyleFactory::create("Fusion")) {
+        style->setParent(&dialog);
+        for (auto* box : sizes) box->setStyle(style);
+    }
+#endif
+    for (auto* box : sizes) {
         box->setRange(6, 28);
-        box->setSingleStep(1);
-        box->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        box->setMinimumWidth(box->sizeHint().width() + box->fontMetrics().horizontalAdvance("0000"));
     }
     legendSize->setValue(fonts.legendSize);
     axisSize->setValue(fonts.axisSize);
@@ -1344,9 +1337,18 @@ void MainWindow::openCustomizeDialog()
     fonts.uiSize = uiSize->value();
     fonts.iconSize = iconSize->currentData().toInt();
     saveFontSettings(rootPath_, fontSettings_);
-    applyUiFont();
-    applyUiMetrics();
-    refreshPlotFonts();
+    QList<MainWindow*> pages;
+    for (QWidget* widget : QApplication::allWidgets()) {
+        if (auto* page = qobject_cast<MainWindow*>(widget)) {
+            pages.append(page);
+        }
+    }
+    for (auto* page : pages) {
+        page->fontSettings_ = fonts;
+        page->applyUiFont();
+        page->applyUiMetrics();
+        page->refreshPlotFonts();
+    }
 }
 
 void MainWindow::positionRecentEnvironmentButton()

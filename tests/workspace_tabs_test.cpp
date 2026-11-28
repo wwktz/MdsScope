@@ -8,8 +8,10 @@
 #include "ui/main_window/user_preferences.hpp"
 #include "ui/workspace_window.hpp"
 
+#include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -20,6 +22,7 @@
 #include <QTimer>
 #include <QLineEdit>
 #include <QSettings>
+#include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QStyle>
@@ -32,7 +35,6 @@
 #include "core/api_auth.hpp"
 #include "ui/login_dialog.hpp"
 #include "ssh/ssh_tunnel_manager.hpp"
-#include <QAction>
 #include "core/credential_store.hpp"
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -186,14 +188,19 @@ int main(int argc, char** argv)
         tabs->style()->styleHint(QStyle::SH_TabBar_CloseButtonPosition, nullptr, tabs));
 #endif
     const QString originalCaption = tabs->tabText(0);
+    auto* addTab = window.findChild<QToolButton*>("tabAdd");
+    if (!expect(addTab, "Missing new-tab button")) return 1;
     for (const QString& caption : {QStringLiteral("init"), QStringLiteral("Plasma current · 154321")}) {
         tabs->setTabText(0, caption);
         app.processEvents();
         const auto tab = tabs->tabRect(0);
         auto* close = tabs->tabButton(0, closeSide);
-        ok &= expect(close && close->width() >= 18 && tab.contains(close->geometry().center())
+        ok &= expect(close && close->size() == addTab->size() && close->width() >= 24
+                         && qAbs(close->mapToGlobal(close->rect().center()).y()
+                                 - addTab->mapToGlobal(addTab->rect().center()).y()) <= 1
+                         && tab.contains(close->geometry().center())
                          && tab.width() <= tabs->fontMetrics().horizontalAdvance(caption) + close->width() + 24,
-                     "Tab width did not track the caption and close button");
+                     "Tab buttons were misaligned or the tab did not fit its caption");
     }
     tabs->setTabText(0, originalCaption);
     input->setText("4242");
@@ -342,5 +349,47 @@ int main(int argc, char** argv)
     ok &= expect(waitFor([&] { return hasSummary(freshPages->currentWidget()); }),
                  "Previously open tab did not pick up the signed-in session");
 #endif
+    const auto originalFonts = loadFontSettings(root.path());
+    auto* editingPage = freshPages->currentWidget();
+    QAction* appearance = nullptr;
+    for (auto* action : editingPage->findChildren<QAction*>()) {
+        if (action->text() == "Customize appearance") appearance = action;
+    }
+    if (!expect(appearance, "Missing appearance action")) return 1;
+    auto* otherWindow = windows.openWindow();
+    auto* otherPage = otherWindow->findChild<MainWindow*>();
+    const int uiSize = originalFonts.uiSize == 18 ? 19 : 18;
+    const QList<int> sizes{16, 17, 15, uiSize};
+    QTimer::singleShot(0, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) qFatal("Appearance action did not open its dialog");
+        const auto boxes = dialog->findChildren<QSpinBox*>();
+        ok &= expect(boxes.size() == sizes.size(), "Missing font size fields");
+        for (int i = 0; i < qMin(boxes.size(), sizes.size()); ++i) {
+            auto* box = boxes[i];
+            auto* edit = box->findChild<QLineEdit*>();
+            if (!expect(edit && edit->isVisible() && edit->width() >= edit->fontMetrics().horizontalAdvance("28") + 4,
+                        "The font size editor clips two-digit sizes")) {
+                ok = false;
+                continue;
+            }
+            box->setFocus();
+            box->selectAll();
+            for (const QChar digit : QString::number(sizes[i])) {
+                QKeyEvent key(QEvent::KeyPress, Qt::Key_0 + digit.digitValue(), Qt::NoModifier, QString(digit));
+                QApplication::sendEvent(box, &key);
+            }
+            ok &= expect(box->value() == sizes[i], "Could not type a font size");
+        }
+        dialog->accept();
+    });
+    appearance->trigger();
+    const auto saved = loadFontSettings(root.path());
+    ok &= expect(saved.legendSize == sizes[0] && saved.axisSize == sizes[1]
+                     && saved.unitSize == sizes[2] && saved.uiSize == uiSize,
+                 "The four edited font sizes were not saved");
+    ok &= expect(editingPage->font().pointSize() == uiSize && otherPage->font().pointSize() == uiSize,
+                 "An open workspace missed the updated UI font");
+    saveFontSettings(root.path(), originalFonts);
     return ok ? 0 : 1;
 }

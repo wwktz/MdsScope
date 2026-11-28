@@ -6,9 +6,9 @@
 #include "ssh/ssh_tunnel_manager.hpp"
 
 #include <QApplication>
-#include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QTabBar>
@@ -19,6 +19,40 @@
 #include <utility>
 
 namespace {
+class TabButton final : public QToolButton {
+public:
+    enum Symbol { Add, Close };
+
+    TabButton(Symbol symbol, QWidget* parent) : QToolButton(parent), symbol_(symbol)
+    {
+        const bool close = symbol == Close;
+        const QString label = close ? WorkspaceWindow::tr("Close tab") : WorkspaceWindow::tr("New tab");
+        setObjectName(close ? "tabClose" : "tabAdd");
+        setAccessibleName(label);
+        setToolTip(label);
+        setAutoRaise(true);
+        setFixedSize(24, 24);
+        setAttribute(Qt::WA_LayoutUsesWidgetRect);
+        if (close) setFocusPolicy(Qt::NoFocus);
+    }
+
+protected:
+    void paintEvent(QPaintEvent* event) override
+    {
+        QToolButton::paintEvent(event);
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.translate(QRectF(rect()).center());
+        if (symbol_ == Close) painter.rotate(45);
+        painter.setPen(QPen(palette().buttonText().color(), 1.8, Qt::SolidLine, Qt::RoundCap));
+        painter.drawLine(QPointF(-7, 0), QPointF(7, 0));
+        painter.drawLine(QPointF(0, -7), QPointF(0, 7));
+    }
+
+private:
+    const Symbol symbol_;
+};
+
 QToolButton* titleButton(QWidget* parent, const QString& label)
 {
     auto* button = new QToolButton(parent);
@@ -49,9 +83,6 @@ WorkspaceWindow::WorkspaceWindow(QString rootPath, SshTunnelManager* tunnel)
 #endif
     auto* root = new QVBoxLayout(this);
     root->setSpacing(0);
-    auto titleFont = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
-    titleFont.setFamilies(titleFont.families());
-    header_->setFont(titleFont);
     header_->setObjectName("workspaceTitleBar");
     header_->installEventFilter(this);
     headerLayout_->setSpacing(3);
@@ -63,10 +94,9 @@ WorkspaceWindow::WorkspaceWindow(QString rootPath, SshTunnelManager* tunnel)
     tabs_->setElideMode(Qt::ElideRight);
     tabs_->setUsesScrollButtons(true);
     tabs_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
-    headerLayout_->addWidget(tabs_);
-    auto* add = titleButton(header_, tr("New tab"));
-    add->setText(QStringLiteral("+"));
-    headerLayout_->addWidget(add);
+    headerLayout_->addWidget(tabs_, 0, Qt::AlignVCenter);
+    auto* add = new TabButton(TabButton::Add, header_);
+    headerLayout_->addWidget(add, 0, Qt::AlignVCenter);
     headerLayout_->addStretch();
     if (customFrame_) {
         auto* minimize = titleButton(header_, tr("Minimize"));
@@ -106,11 +136,7 @@ void WorkspaceWindow::addTab()
         tabs_->setTabButton(newIndex, nativeSide, nullptr);
         nativeClose->deleteLater();
     }
-    auto* closeButton = titleButton(tabs_, tr("Close tab"));
-    closeButton->setObjectName("tabClose");
-    closeButton->setText(QStringLiteral("×"));
-    closeButton->setFixedSize(20, 20);
-    closeButton->setFocusPolicy(Qt::NoFocus);
+    auto* closeButton = new TabButton(TabButton::Close, tabs_);
 #ifdef Q_OS_MACOS
     tabs_->setTabButton(newIndex, QTabBar::LeftSide, closeButton);
 #else
