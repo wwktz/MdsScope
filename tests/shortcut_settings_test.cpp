@@ -5,6 +5,8 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QHash>
+#include <QSettings>
 #include <QTemporaryDir>
 
 #include <algorithm>
@@ -46,20 +48,20 @@ int main(int argc, char** argv)
     bool ok = true;
     ok &= expect(bindings.size() == 37,
                  "unexpected shortcut count");
+    const QHash<QString, QString> expectedAlternatives{
+#ifdef Q_OS_MACOS
+        {"menu_activate", "I"}, {"exit_point", "J, K"},
+        {"panel_left", "H"}, {"panel_down", "J"}, {"panel_up", "K"}, {"panel_right", "L"},
+        {"point_previous", "H"}, {"point_next", "L"},
+#elif defined(Q_OS_LINUX)
+        {"exit_point", "Esc"},
+#endif
+    };
     for (const ShortcutBinding& binding : std::as_const(bindings)) {
         ok &= expect(!binding.sequence.isEmpty(),
                      "default shortcut is empty");
-        const bool expectedLinuxEscapeAlternative =
-#ifdef Q_OS_LINUX
-            binding.command == ShortcutCommand::Escape;
-#else
-            false;
-#endif
-        ok &= expect(expectedLinuxEscapeAlternative
-                         ? binding.alternative.toString(
-                               QKeySequence::PortableText)
-                               == QStringLiteral("Esc")
-                         : binding.alternative.isEmpty(),
+        ok &= expect(binding.alternative.toString(QKeySequence::PortableText)
+                         == expectedAlternatives.value(binding.id),
                      "unexpected default alternative shortcut");
     }
 
@@ -99,10 +101,13 @@ int main(int argc, char** argv)
         resetCurrent->sequence.toString(QKeySequence::PortableText)
             == QStringLiteral("Ctrl+R, C"),
         "Reset Current should default to Ctrl+R, C");
-    ok &= expect(
-        refreshData->sequence.toString(QKeySequence::PortableText)
-            == QStringLiteral("Ctrl+Shift+R"),
-        "Refresh should default to Ctrl+Shift+R");
+#ifdef Q_OS_MACOS
+    const QString expectedRefresh = QStringLiteral("Ctrl+G, F");
+#else
+    const QString expectedRefresh = QStringLiteral("Ctrl+Shift+R");
+#endif
+    ok &= expect(refreshData->sequence.toString(QKeySequence::PortableText) == expectedRefresh,
+                 "unexpected default refresh shortcut");
     ok &= expect(
         resetAll->sequence.toString(QKeySequence::PortableText)
             == QStringLiteral("Ctrl+R, A"),
@@ -189,32 +194,54 @@ int main(int argc, char** argv)
     }
 
 #ifdef Q_OS_MACOS
-    QTemporaryDir webTemporary;
-    if (!webTemporary.isValid()) {
+    QTemporaryDir macConfig;
+    if (!macConfig.isValid()) {
         return 1;
     }
-    for (ShortcutBinding& binding : bindings) {
-        if (binding.command != ShortcutCommand::OpenWebMenu) {
-            continue;
+    QSettings settings(uiSettingsPath(macConfig.path()), QSettings::IniFormat);
+    settings.beginGroup(QStringLiteral("shortcuts/macos"));
+    settings.setValue("open_web_menu_alternative", "Alt+U");
+    settings.setValue("focus_shot", "I");
+    settings.setValue("refresh_data", "Ctrl+Shift+R");
+    settings.setValue("maximize_panel", "Meta+M");
+    for (const auto& oldWeb : {QStringLiteral("Ctrl+W"), QStringLiteral("Meta+W")}) {
+        settings.setValue("open_web_menu", oldWeb);
+        settings.sync();
+        const auto migrated = loadShortcutBindings(macConfig.path());
+        for (const auto& binding : migrated) {
+            if (binding.command == ShortcutCommand::OpenWebMenu) {
+                ok &= expect(binding.category == "Global" && binding.sequence == QKeySequence("Ctrl+G, W")
+                                 && binding.alternative == QKeySequence("Alt+U"),
+                             "web shortcut migration lost the global chord or custom alternative");
+            } else if (binding.command == ShortcutCommand::FocusShot) {
+                ok &= expect(binding.category == "Global" && binding.sequence == QKeySequence("Ctrl+G, I"),
+                             "shot focus should migrate to the global group and chord");
+            } else if (binding.command == ShortcutCommand::RefreshData) {
+                ok &= expect(binding.category == "Global" && binding.sequence == QKeySequence("Ctrl+G, F"),
+                             "refresh should migrate to the global group and chord");
+            } else if (binding.command == ShortcutCommand::MaximizePanel) {
+                ok &= expect(binding.sequence == QKeySequence("Ctrl+F"),
+                             "maximize panel should migrate to Command-F");
+            }
         }
-        const QKeySequence physicalControlW(QStringLiteral("Meta+W"));
-        ok &= expect(binding.sequence == physicalControlW,
-                     "web menu should leave Command+W available to close the window");
-        binding.sequence = QKeySequence(QStringLiteral("Ctrl+W"));
-        binding.alternative = QKeySequence(QStringLiteral("Alt+U"));
-        saveShortcutBindings(webTemporary.path(), bindings);
-        const auto migrated = loadShortcutBindings(webTemporary.path());
-        const auto* webMenu = bindingFor(migrated, ShortcutCommand::OpenWebMenu);
-        ok &= expect(webMenu && webMenu->sequence == physicalControlW
-                         && webMenu->alternative == binding.alternative,
-                     "old web menu default should migrate and keep the alternative");
-        binding.sequence = QKeySequence(QStringLiteral("Alt+W"));
-        saveShortcutBindings(webTemporary.path(), bindings);
-        const auto custom = loadShortcutBindings(webTemporary.path());
-        const auto* customWebMenu = bindingFor(custom, ShortcutCommand::OpenWebMenu);
-        ok &= expect(customWebMenu && customWebMenu->sequence == binding.sequence,
-                     "custom web menu shortcuts should survive migration");
     }
+    settings.setValue("open_web_menu", "Alt+W");
+    settings.setValue("panel_left", "Left");
+    settings.setValue("panel_left_alternative", "");
+    settings.sync();
+    auto custom = loadShortcutBindings(macConfig.path());
+    ok &= expect(bindingFor(custom, ShortcutCommand::OpenWebMenu)->sequence == QKeySequence("Alt+W")
+                     && bindingFor(custom, ShortcutCommand::PanelLeft)->alternative.isEmpty(),
+                 "migration overwrote an assigned shortcut or a cleared alternative");
+    for (auto& binding : custom) {
+        if (binding.command == ShortcutCommand::MaximizePanel) {
+            binding.sequence = QKeySequence("Meta+M");
+        }
+    }
+    saveShortcutBindings(macConfig.path(), custom);
+    const auto saved = loadShortcutBindings(macConfig.path());
+    ok &= expect(bindingFor(saved, ShortcutCommand::MaximizePanel)->sequence == QKeySequence("Meta+M"),
+                 "a deliberately reassigned former shortcut should survive a restart");
 #endif
 
     QTemporaryDir legacyTemporary;
@@ -271,9 +298,7 @@ int main(int argc, char** argv)
                 && migratedReset->sequence.toString(
                        QKeySequence::PortableText)
                        == QStringLiteral("Ctrl+R, A")
-                && migratedRefresh->sequence.toString(
-                       QKeySequence::PortableText)
-                       == QStringLiteral("Ctrl+Shift+R")
+                && migratedRefresh->sequence.toString(QKeySequence::PortableText) == expectedRefresh
                 && migratedResetCurrent->sequence.toString(
                        QKeySequence::PortableText)
                        == QStringLiteral("Ctrl+R, C"),

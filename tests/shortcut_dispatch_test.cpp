@@ -449,6 +449,13 @@ int main(int argc, char** argv)
     ok &= expect(
         shotEdit->text() == QStringLiteral("123"),
         "J,K Escape did not cancel an uncommitted shot edit");
+#ifdef Q_OS_MACOS
+    sendKey(&input, Qt::Key_G, Qt::ControlModifier);
+    sendKey(&input, Qt::Key_I);
+    ok &= expect(shotEdit->selectedText() == QStringLiteral("123")
+                     && !ShortcutDispatchTestAccess::sequencePending(window),
+                 "Command+G,I did not select the shot from another text field");
+#endif
 
     PlotWidget* connected =
         ShortcutDispatchTestAccess::rebuildConnectedPlot(window);
@@ -457,7 +464,16 @@ int main(int argc, char** argv)
     if (connected) {
         ShortcutDispatchTestAccess::setZoomMode(window);
         connected->applyView(QRectF(0.5, 1.5, 0.5, 0.5));
+#ifdef Q_OS_MACOS
+        sendKey(connected, Qt::Key_F, Qt::ControlModifier);
+        ok &= expect(ShortcutDispatchTestAccess::panelMaximized(window),
+                     "Command+F did not maximize the selected panel");
+        sendKey(connected, Qt::Key_F, Qt::ControlModifier);
+        ok &= expect(ShortcutDispatchTestAccess::panelMaximized(window),
+                     "Pressing Command+F again left the maximized panel");
+#else
         ShortcutDispatchTestAccess::maximizeCurrent(window);
+#endif
         sendKey(connected,
                 Qt::Key_R,
                 Qt::ControlModifier,

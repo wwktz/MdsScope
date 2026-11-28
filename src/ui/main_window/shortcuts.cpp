@@ -67,6 +67,7 @@ bool isGlobalShortcutAllowedWhileEditing(ShortcutCommand command)
     return command == ShortcutCommand::OpenFile
            || command == ShortcutCommand::OpenRecentFiles
            || command == ShortcutCommand::OpenWebMenu
+           || command == ShortcutCommand::FocusShot
            || command == ShortcutCommand::Save
            || command == ShortcutCommand::GlobalRate
            || command == ShortcutCommand::GlobalLayout

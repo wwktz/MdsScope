@@ -4,79 +4,76 @@
 #include "core/api_auth.hpp"
 #include "core/credential_store.hpp"
 #include "login_dialog.hpp"
+#include "ui/visuals.hpp"
 #ifdef Q_OS_MACOS
 #include "ui/macos_keychain_restore.hpp"
 #endif
-
 
 #include <QtConcurrent>
 
 #include <QApplication>
 #include <QCheckBox>
-#include <QFormLayout>
+#include <QDialogButtonBox>
+#include <QFontDatabase>
 #include <QFutureWatcher>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
-#include <QPen>
 #include <QPushButton>
-#include <QStyle>
 #include <QStyleOptionButton>
 #include <QVBoxLayout>
 
-#include <algorithm>
-
 namespace {
-class ThemeCheckBox final : public QCheckBox {
+// Each field handles Return explicitly. Keep the same key press from also
+// reaching the dialog's default button when Username advances to Password.
+class LoginField final : public QLineEdit {
+public:
+    using QLineEdit::QLineEdit;
+protected:
+    void keyPressEvent(QKeyEvent* event) override
+    {
+        QLineEdit::keyPressEvent(event);
+        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+            event->accept();
+        }
+    }
+};
+
+class RememberCheckBox final : public QCheckBox {
 public:
     using QCheckBox::QCheckBox;
-
 protected:
     void paintEvent(QPaintEvent* event) override
     {
         QCheckBox::paintEvent(event);
-
         QStyleOptionButton option;
         initStyleOption(&option);
-        const QRect indicator = style()->subElementRect(
-            QStyle::SE_CheckBoxIndicator, &option, this);
-        if (!indicator.isValid()) {
-            return;
-        }
-
+        const QRect indicator = style()->subElementRect(QStyle::SE_CheckBoxIndicator, &option, this);
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        const QColor boxColor = palette().color(QPalette::Text);
-        const QRectF boxRect = QRectF(indicator).adjusted(0.5, 0.5, -0.5, -0.5);
-        if (!isChecked()) {
-            painter.setPen(QPen(boxColor, 1.0));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawRoundedRect(boxRect, 2.0, 2.0);
-            return;
+        const QRectF box = QRectF(indicator).adjusted(0.5, 0.5, -0.5, -0.5);
+        const auto group = isEnabled() ? QPalette::Active : QPalette::Disabled;
+        const auto colors = QApplication::palette();
+        const QColor accent = colors.color(group, QPalette::Highlight);
+        painter.setPen(isChecked() ? accent : colors.color(group, QPalette::Mid));
+        painter.setBrush(isChecked() ? accent : colors.color(group, QPalette::Base));
+        painter.drawRoundedRect(box, 3, 3);
+        if (isChecked()) {
+            painter.translate(box.topLeft());
+            painter.scale(box.width(), box.height());
+            painter.setPen(QPen(colors.color(group, QPalette::HighlightedText),
+                                0.13, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            QPainterPath tick;
+            tick.moveTo(0.22, 0.51);
+            tick.lineTo(0.42, 0.72);
+            tick.lineTo(0.79, 0.28);
+            painter.drawPath(tick);
         }
-
-        const QColor checkColor = palette().color(QPalette::Base);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(boxColor);
-        painter.drawRoundedRect(boxRect, 2.0, 2.0);
-
-        const qreal x = indicator.x();
-        const qreal y = indicator.y();
-        const qreal width = indicator.width();
-        const qreal height = indicator.height();
-        QPen checkPen(checkColor, std::max<qreal>(1.5, width * 0.13));
-        checkPen.setCapStyle(Qt::RoundCap);
-        checkPen.setJoinStyle(Qt::RoundJoin);
-        painter.setPen(checkPen);
-        QPainterPath check;
-        check.moveTo(x + width * 0.22, y + height * 0.52);
-        check.lineTo(x + width * 0.43, y + height * 0.72);
-        check.lineTo(x + width * 0.79, y + height * 0.28);
-        painter.drawPath(check);
     }
 };
 }
@@ -84,96 +81,117 @@ protected:
 LoginDialog::LoginDialog(QString rootPath, QWidget* parent, QString apiOverride, bool allowSkip)
     : QDialog(parent), rootPath_(std::move(rootPath)), apiOverride_(std::move(apiOverride))
 {
-    setWindowTitle("Login");
+    setWindowTitle(tr("Sign in"));
     setModal(true);
-    setFixedWidth(420);
-    QString styleSheet =
-        "QDialog { background: palette(base); }"
-        "QLabel#title { font-size: 24px; font-weight: 600; color: palette(text); }"
-        "QLabel#subtitle { color: palette(mid); }"
-        "QLabel#status { color: #b91c1c; }"
-        "QCheckBox { color: palette(text); }"
-        "QLineEdit { min-height: 32px; padding: 4px 8px; border: 1px solid palette(mid); border-radius: 4px; }"
-        "QLineEdit:focus { border: 1px solid palette(highlight); }"
-        "QPushButton { min-height: 32px; padding: 4px 14px; border-radius: 4px; }"
-        "QPushButton#primary { background: palette(highlight); color: palette(highlighted-text); border: 1px solid palette(highlight); }";
-    if (QApplication::palette().color(QPalette::Window).lightness() >= 128) {
-        styleSheet +=
-            "QLabel { background: transparent; }"
-            "QLabel#subtitle { color: #64748b; }"
-            "QLineEdit { background: #ffffff; color: #111827; border-color: #cbd5e1; selection-background-color: #2563eb; selection-color: #ffffff; }"
-            "QLineEdit:focus { border-color: #2563eb; }";
-    }
-    setStyleSheet(styleSheet);
+    setMinimumWidth(360);
+#ifdef Q_OS_MACOS
+    setFont(QFontDatabase::systemFont(QFontDatabase::GeneralFont));
+#endif
+    const auto palette = QApplication::palette();
+    const auto secondaryText = palette.color(QPalette::Disabled, QPalette::WindowText);
+    setStyleSheet(QStringLiteral(
+        "QLabel, QCheckBox { background: transparent; }"
+        "QLabel#subtitle, QCheckBox:disabled { color: %1; }"
+        "QLabel#error { color: %4; }"
+        "QLineEdit { padding: 5px 8px; border-radius: 5px; }"
+        "QCheckBox { spacing: 6px; }"
+        "QPushButton { padding: 4px 12px; border-radius: 5px; }"
+        "QPushButton#primary:enabled { background: %2; color: %3; border: 1px solid %2; }"
+        "QPushButton#primary:pressed { background: palette(link); }"
+        "QPushButton#secondary { background: transparent; border: 1px solid transparent; color: %1; }"
+        "QPushButton#secondary:hover, QPushButton#secondary:focus { color: palette(text);"
+        "  background: palette(alternate-base); border-color: palette(mid); }")
+        .arg(secondaryText.name(), palette.color(QPalette::Active, QPalette::Highlight).name(),
+             palette.color(QPalette::Active, QPalette::HighlightedText).name(),
+             palette.color(QPalette::Window).lightness() < 128 ? "#fca5a5" : "#b42318"));
 
     auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(28, 24, 28, 24);
-    layout->setSpacing(8);
+    layout->setContentsMargins(24, 22, 24, 20);
+    layout->setSpacing(0);
 
-    auto* title = new QLabel("MdsScope", this);
-    title->setObjectName("title");
-    layout->addWidget(title);
-
-    auto* subtitle = new QLabel("Sign in to access EAST shot metadata.", this);
+    auto* header = new QHBoxLayout;
+    header->setSpacing(10);
+    auto* icon = new QLabel(this);
+    icon->setPixmap(appIcon().pixmap(QSize(40, 40), devicePixelRatioF()));
+    header->addWidget(icon);
+    auto* heading = new QVBoxLayout;
+    heading->setSpacing(2);
+    auto* title = new QLabel(tr("Sign in to MdsScope"), this);
+    QFont titleFont = font();
+    if (titleFont.pointSizeF() > 0) {
+        titleFont.setPointSizeF(titleFont.pointSizeF() + 4);
+    }
+    titleFont.setWeight(QFont::DemiBold);
+    title->setFont(titleFont);
+    heading->addWidget(title);
+    auto* subtitle = new QLabel(tr("Access EAST shot metadata."), this);
     subtitle->setObjectName("subtitle");
-    layout->addWidget(subtitle);
+    heading->addWidget(subtitle);
+    header->addLayout(heading, 1);
+    layout->addLayout(header);
+    layout->addSpacing(20);
+
+    userEdit_ = new LoginField(this);
+    passwordEdit_ = new LoginField(this);
+    passwordEdit_->setEchoMode(QLineEdit::Password);
+    auto addField = [this, layout](const QString& text, QLineEdit* edit) {
+        auto* label = new QLabel(text, this);
+        label->setBuddy(edit);
+        layout->addWidget(label);
+        layout->addSpacing(4);
+        layout->addWidget(edit);
+    };
+    addField(tr("Username"), userEdit_);
+    layout->addSpacing(10);
+    addField(tr("Password"), passwordEdit_);
+    layout->addSpacing(8);
+    rememberPassword_ = new RememberCheckBox(tr("Remember password"), this);
+    rememberPassword_->setAttribute(Qt::WA_LayoutUsesWidgetRect);
+    layout->addWidget(rememberPassword_, 0, Qt::AlignLeft);
 
     statusLabel_ = new QLabel(this);
-    statusLabel_->setObjectName("status");
+    statusLabel_->setObjectName("error");
+    statusLabel_->setContentsMargins(0, 8, 0, 0);
     statusLabel_->setWordWrap(true);
     statusLabel_->hide();
     layout->addWidget(statusLabel_);
 
-    layout->addSpacing(8);
-
-    auto* form = new QFormLayout;
-    form->setLabelAlignment(Qt::AlignLeft);
-    form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
-    form->setHorizontalSpacing(16);
-    form->setVerticalSpacing(10);
-    userEdit_ = new QLineEdit(this);
-    userEdit_->setPlaceholderText("Username");
-    passwordEdit_ = new QLineEdit(this);
-    passwordEdit_->setPlaceholderText("Password");
-    passwordEdit_->setEchoMode(QLineEdit::Password);
-    rememberPassword_ = new ThemeCheckBox("Remember password", this);
-    form->addRow("Username", userEdit_);
-    form->addRow("Password", passwordEdit_);
-    form->addRow(QString(), rememberPassword_);
-    layout->addLayout(form);
-
 #ifdef Q_OS_MACOS
     if (macKeychainNeedsUserAction()) {
         rememberPassword_->setEnabled(false);
+        layout->addSpacing(12);
         MacKeychainRestore::addToDialog(this, layout, QStringLiteral(
             "Sign in for this session, or allow Keychain access to use and remember saved credentials."));
     }
 #endif
 
-    auto* buttons = new QHBoxLayout;
-    buttons->addStretch();
-    auto* cancel = new QPushButton("Cancel", this);
-    loginButton_ = new QPushButton("Login", this);
-    loginButton_->setObjectName("primary");
-    if (!allowSkip) {
-        logoutButton_ = new QPushButton("Logout", this);
-        buttons->addWidget(logoutButton_);
+    layout->addSpacing(18);
+    auto* footer = new QHBoxLayout;
+    footer->setSpacing(8);
+    auto* secondary = new QPushButton(allowSkip ? tr("Skip for now") : tr("Sign out"), this);
+    secondary->setObjectName("secondary");
+    secondary->setAutoDefault(false);
+    if (allowSkip) {
+        secondary->setToolTip(tr("Continue to MdsScope and configure SSH or sign in later from the toolbar"));
+        connect(secondary, &QPushButton::clicked, this, [this] { done(Skipped); });
+    } else {
+        logoutButton_ = secondary;
         connect(logoutButton_, &QPushButton::clicked, this, &LoginDialog::logout);
     }
-    buttons->addWidget(cancel);
-    if (allowSkip) {
-        auto* skip = new QPushButton("Skip for now", this);
-        skip->setToolTip("Continue to MdsScope and configure SSH or login later from the toolbar");
-        buttons->addWidget(skip);
-        connect(skip, &QPushButton::clicked, this, [this] { done(Skipped); });
-    }
-    buttons->addWidget(loginButton_);
-    layout->addLayout(buttons);
+    footer->addWidget(secondary);
+    footer->addStretch();
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
+    loginButton_ = new QPushButton(tr("Sign in"), this);
+    loginButton_->setObjectName("primary");
+    buttons->addButton(loginButton_, QDialogButtonBox::AcceptRole);
+    loginButton_->setDefault(true);
+    footer->addWidget(buttons);
+    layout->addLayout(footer);
 
     connect(loginButton_, &QPushButton::clicked, this, &LoginDialog::tryLogin);
     connect(passwordEdit_, &QLineEdit::returnPressed, this, &LoginDialog::tryLogin);
     connect(userEdit_, &QLineEdit::returnPressed, passwordEdit_, qOverload<>(&QWidget::setFocus));
-    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     loadProperties();
 }
 
@@ -189,12 +207,12 @@ void LoginDialog::loadProperties()
         passwordEdit_->setText(auth.password);
         rememberPassword_->setChecked(!auth.password.isEmpty());
         if (logoutButton_) {
-            logoutButton_->setEnabled(!auth.userName.isEmpty()
+            logoutButton_->setVisible(!auth.userName.isEmpty()
                                       || !auth.password.isEmpty()
                                       || !auth.token.isEmpty());
         }
     } else if (logoutButton_) {
-        logoutButton_->setEnabled(false);
+        logoutButton_->setVisible(false);
     }
     if (properties_.value("ApiUrl").trimmed().isEmpty()) {
         statusLabel_->setText("Missing API configuration.");
@@ -229,14 +247,15 @@ void LoginDialog::tryLogin()
     const bool rememberPassword = rememberPassword_->isChecked();
     loginInProgress_ = true;
     loginButton_->setEnabled(false);
-    statusLabel_->setText(QStringLiteral("Signing in..."));
-    statusLabel_->show();
+    loginButton_->setText(tr("Signing in…"));
+    statusLabel_->hide();
     auto* watcher = new QFutureWatcher<ApiLoginResult>(this);
     connect(watcher, &QFutureWatcher<ApiLoginResult>::finished, this,
             [this, watcher, userName, password, rememberPassword] {
         const ApiLoginResult result = watcher->result();
         watcher->deleteLater();
         loginInProgress_ = false;
+        loginButton_->setText(tr("Sign in"));
         loginButton_->setEnabled(true);
         if (result.ok && !result.token.isEmpty()) {
 #ifdef Q_OS_MACOS
