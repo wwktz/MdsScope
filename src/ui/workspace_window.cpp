@@ -24,6 +24,13 @@ class WorkspaceTabBar final : public QTabBar {
 public:
     using QTabBar::QTabBar;
 
+    QSize minimumSizeHint() const override
+    {
+        const QSize minimum = QTabBar::minimumSizeHint();
+        // Qt reserves room for scroll buttons even when there is only one short tab.
+        return count() == 1 ? minimum.boundedTo(sizeHint()) : minimum;
+    }
+
 protected:
     QSize minimumTabSizeHint(int index) const override
     {

@@ -195,6 +195,8 @@ int main(int argc, char** argv)
         app.processEvents();
         const auto tab = tabs->tabRect(0);
         auto* close = tabs->tabButton(0, closeSide);
+        ok &= expect(tabs->width() == tab.width(),
+                     "A single tab left unused space before the new-tab button");
         ok &= expect(close && close->size() == addTab->size() && close->width() >= 24
                          && qAbs(close->mapToGlobal(close->rect().center()).y()
                                  - addTab->mapToGlobal(addTab->rect().center()).y()) <= 1
