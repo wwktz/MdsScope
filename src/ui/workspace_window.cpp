@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "workspace_window.hpp"
+#include "core/font_settings.hpp"
 #include "main_window/main_window.hpp"
 #include "ssh/ssh_tunnel_manager.hpp"
 
@@ -43,6 +44,10 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.translate(QRectF(rect()).center());
+        // Scale the 24-unit glyph independently of its click target.
+        const qreal pointDelta = QApplication::font().pointSizeF() - FontSettings{}.uiSize;
+        const qreal iconExtent = std::clamp(18.0 + 0.5 * pointDelta, 14.0, 22.0);
+        painter.scale(iconExtent / 24.0, iconExtent / 24.0);
         if (symbol_ == Close) painter.rotate(45);
         painter.setPen(QPen(palette().buttonText().color(), 1.8, Qt::SolidLine, Qt::RoundCap));
         painter.drawLine(QPointF(-7, 0), QPointF(7, 0));
