@@ -20,6 +20,18 @@
 #include <utility>
 
 namespace {
+class WorkspaceTabBar final : public QTabBar {
+public:
+    using QTabBar::QTabBar;
+
+protected:
+    QSize minimumTabSizeHint(int index) const override
+    {
+        // For short titles like "init", Qt's elided "in..." can be wider than the title.
+        return QTabBar::minimumTabSizeHint(index).boundedTo(tabSizeHint(index));
+    }
+};
+
 class TabButton final : public QToolButton {
 public:
     enum Symbol { Add, Close };
@@ -70,7 +82,7 @@ QToolButton* titleButton(QWidget* parent, const QString& label)
 
 WorkspaceWindow::WorkspaceWindow(QString rootPath, SshTunnelManager* tunnel)
     : rootPath_(std::move(rootPath)), header_(new QWidget(this)),
-      headerLayout_(new QHBoxLayout(header_)), tabs_(new QTabBar(header_)),
+      headerLayout_(new QHBoxLayout(header_)), tabs_(new WorkspaceTabBar(header_)),
       pages_(new QStackedWidget(this)), tunnel_(tunnel ? tunnel : new SshTunnelManager(this))
 {
     setWindowTitle(QStringLiteral("MdsScope"));

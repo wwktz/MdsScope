@@ -391,5 +391,19 @@ int main(int argc, char** argv)
     ok &= expect(editingPage->font().pointSize() == uiSize && otherPage->font().pointSize() == uiSize,
                  "An open workspace missed the updated UI font");
     saveFontSettings(root.path(), originalFonts);
+
+    // When every tab has the short startup title, scroll arrows must not cover the last title.
+    otherWindow->addTab();
+    otherWindow->addTab();
+    app.processEvents();
+    auto* shortTabs = otherWindow->findChild<QTabBar*>("workspaceTabs");
+    for (int i = 0; i < shortTabs->count(); ++i) shortTabs->setTabText(i, "init");
+    app.processEvents();
+    ok &= expect(shortTabs->count() == 3 && shortTabs->width() >= shortTabs->sizeHint().width(),
+                 "The workspace did not allocate room for three short tabs");
+    for (auto* button : shortTabs->findChildren<QToolButton*>()) {
+        ok &= expect(button->arrowType() == Qt::NoArrow || !button->isVisible(),
+                     "Scroll arrows covered an init title despite all tabs fitting");
+    }
     return ok ? 0 : 1;
 }
