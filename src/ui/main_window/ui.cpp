@@ -40,7 +40,7 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStatusBar>
-#include <QThreadPool>
+#include <QtConcurrentRun>
 #include <QToolBar>
 #include <QToolButton>
 
@@ -712,6 +712,18 @@ void MainWindow::buildUi()
         label->setStyleSheet("color: palette(highlight);");
         topLayout->addWidget(label);
     }
+    summaryAction_ = new QToolButton(topControls);
+    summaryAction_->setObjectName("shotSummaryAction");
+    summaryAction_->setAutoRaise(true);
+    summaryAction_->hide();
+    topLayout->addWidget(summaryAction_);
+    connect(summaryAction_, &QToolButton::clicked, this, [this] {
+        if (shotWorkflow_->summary().status == SummaryStatus::SignInRequired) {
+            openLoginDialog();
+        } else {
+            retryShotSummary();
+        }
+    });
     topLayout->addStretch(1);
     themeModeButton_ = new ThemeModeButton(topControls);
     topLayout->addWidget(themeModeButton_);
@@ -1374,6 +1386,7 @@ void MainWindow::updateTopControlVisibility()
         itInfoLabel_,
         timeInfoLabel_,
     };
+    summaryAction_->hide();
     for (QLabel* label : secondaryLabels) {
         if (label) {
             label->hide();
@@ -1424,6 +1437,10 @@ void MainWindow::updateTopControlVisibility()
     // item, so the five persistent widgets create five inter-item gaps.
     required += spacing * static_cast<int>(alwaysVisible.size());
 
+    if (!summaryAction_->text().isEmpty()) {
+        summaryAction_->setVisible(required + spacing + summaryAction_->sizeHint().width() <= available);
+        return;
+    }
     for (QLabel* label : secondaryLabels) {
         if (!label) {
             continue;
@@ -1768,16 +1785,29 @@ void MainWindow::updateTopInfoLabels()
     setLabelTextIfChanged(pulseInfoLabel_, "Pulse: " + (summary.pulse.isEmpty() ? emptyText : summary.pulse + " s"));
     setLabelTextIfChanged(itInfoLabel_, "It: " + (summary.it.isEmpty() ? emptyText : summary.it + " A"));
     setLabelTextIfChanged(timeInfoLabel_, "Time: " + (summary.time.isEmpty() ? emptyText : summary.time));
-    if (topInfoLabel_) {
-        topInfoLabel_->setToolTip(
-            QStringLiteral("%1\n%2\n%3\n%4\n%5")
-                .arg(topInfoLabel_->text(),
-                     ipInfoLabel_->text(),
-                     pulseInfoLabel_->text(),
-                     itInfoLabel_->text(),
-                     timeInfoLabel_->text()));
+    QString action;
+    if (!shot.isEmpty() && summary.shot == shot && shot.toInt() > 0) {
+        if (summary.status == SummaryStatus::SignInRequired) {
+            action = tr("Sign in for shot details");
+        } else if (summary.status == SummaryStatus::Unavailable) {
+            action = tr("Retry shot details");
+        }
     }
+    summaryAction_->setText(action);
+    topInfoLabel_->setToolTip(action.isEmpty()
+        ? QStringLiteral("%1\n%2\n%3\n%4\n%5").arg(topInfoLabel_->text(), ipInfoLabel_->text(),
+                                                pulseInfoLabel_->text(), itInfoLabel_->text(), timeInfoLabel_->text())
+        : action);
     updateTopControlVisibility();
+}
+
+void MainWindow::retryShotSummary()
+{
+    const auto& summary = shotWorkflow_->summary();
+    if (isVisible() && !summary.shot.isEmpty() && summary.status != SummaryStatus::Ready
+        && summary.shot == shotEdit_->text().trimmed() && summary.shot.toInt() > 0) {
+        scheduleTopInfoUpdate(summary.shot);
+    }
 }
 
 void MainWindow::scheduleTopInfoUpdate(const QString& shot)
@@ -1787,23 +1817,27 @@ void MainWindow::scheduleTopInfoUpdate(const QString& shot)
     if (!shotWorkflow_->beginSummaryFetch(trimmedShot, &generation)) {
         return;
     }
-
-    QString apiUrl;
-    if (!prepareSshUrl(readApiUrl(rootPath_), &apiUrl)) {
-        shotWorkflow_->failSummaryFetchStart(trimmedShot, generation);
+    const auto properties = readApiSettings(rootPath_);
+    ShotSummary summary;
+    summary.shot = trimmedShot;
+    if (trimmedShot.toInt() <= 0 || properties.value(QStringLiteral("Token")).isEmpty()) {
+        if (trimmedShot.toInt() > 0) summary.status = SummaryStatus::SignInRequired;
+        shotWorkflow_->completeSummaryFetch(generation, summary);
+        updateTopInfoLabels();
         return;
     }
-    QThreadPool::globalInstance()->start([this, trimmedShot, generation, apiUrl] {
-        ShotSummary summary;
-        const bool ok = shotWorkflow_->fetchSummary(
-            trimmedShot, &summary, apiUrl);
-        QMetaObject::invokeMethod(this, [this, trimmedShot, generation, ok, summary] {
-            if (!shotWorkflow_->completeSummaryFetch(
-                    generation, trimmedShot, ok, summary)) {
-                return;
-            }
+    QString apiUrl;
+    if (!prepareSshUrl(properties.value(QStringLiteral("ApiUrl")), &apiUrl)) {
+        shotWorkflow_->completeSummaryFetch(generation, summary);
+        updateTopInfoLabels();
+        return;
+    }
+    QtConcurrent::run([trimmedShot, apiUrl, properties] {
+        return ShotMetadataClient::loadSummary(trimmedShot, apiUrl, properties);
+    }).then(this, [this, generation](const ShotSummary& result) {
+        if (shotWorkflow_->completeSummaryFetch(generation, result)) {
             updateTopInfoLabels();
-        }, Qt::QueuedConnection);
+        }
     });
 }
 

@@ -12,6 +12,7 @@
 #include "ssh/ssh_tunnel_manager.hpp"
 #include "ui/plot/helpers.hpp"
 
+#include <QCoreApplication>
 #include <QLineEdit>
 #include <QtConcurrent>
 
@@ -148,17 +149,17 @@ void MainWindow::launchDataFetch(const LayoutConfig& snapshot, DataReadMode read
         watcher->deleteLater();
         startPendingFetchIfIdle();
     });
-    watcher->setFuture(QtConcurrent::run([this, fetchSnapshot, readMode, handle] {
-        auto loaded = fetchMdsSignals(fetchSnapshot, readMode, [this, handle](const LoadedSignal& item) {
+    watcher->setFuture(QtConcurrent::run([page = QPointer<MainWindow>(this), fetchSnapshot, readMode, handle] {
+        auto loaded = fetchMdsSignals(fetchSnapshot, readMode, [page, handle](const LoadedSignal& item) {
             if (handle.cancel
                 && handle.cancel->load(std::memory_order_relaxed)) {
                 return;
             }
             LoadedSignal prepared = item;
             rebuildMinMaxIndex(prepared.series);
-            QMetaObject::invokeMethod(this, [this, handle, item = std::move(prepared)]() mutable {
-                if (refresh_->acceptsDataResult(handle)) {
-                    queueLoadedSignal(std::move(item));
+            QMetaObject::invokeMethod(QCoreApplication::instance(), [page, handle, item = std::move(prepared)]() mutable {
+                if (page && page->refresh_->acceptsDataResult(handle)) {
+                    page->queueLoadedSignal(std::move(item));
                 }
             }, Qt::QueuedConnection);
         }, handle.cancel, true);
@@ -354,7 +355,7 @@ bool MainWindow::prewarmConnections()
 bool MainWindow::canStartDeferredRefresh() const
 {
     return refresh_->canStartDeferredRefresh(
-        shotWorkflow_->latestFetchRunning());
+        initialShotPending_ || shotWorkflow_->latestFetchRunning());
 }
 
 void MainWindow::maybeStartDeferredRefresh()

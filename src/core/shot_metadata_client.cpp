@@ -15,20 +15,16 @@
 #include <QTimer>
 #include <QUrl>
 
-#include <utility>
-
-ShotMetadataClient::ShotMetadataClient(QString rootPath)
-    : rootPath_(std::move(rootPath))
+namespace {
+bool requiresLogin(int code)
 {
+    // EAST returns HTTP 200 with application code 21000 for an expired token.
+    return code == 21000 || code == 401 || code == 403;
+}
 }
 
-QString ShotMetadataClient::latestShot(const QString& apiOverride) const
+LatestShotResult ShotMetadataClient::latestShot(const QString& api, const QHash<QString, QString>& properties)
 {
-    const auto properties = readApiSettings(rootPath_);
-    const QString api =
-        apiOverride.trimmed().isEmpty()
-            ? properties.value(QStringLiteral("ApiUrl"))
-            : apiOverride.trimmed();
     const QString token = properties.value(QStringLiteral("Token"));
     const QString prefix =
         properties.value(QStringLiteral("Authorization_Prefix"),
@@ -36,7 +32,10 @@ QString ShotMetadataClient::latestShot(const QString& apiOverride) const
                                           QStringLiteral("Bearer")));
     const QString charset =
         properties.value(QStringLiteral("Charset"), QStringLiteral("UTF-8"));
-    if (api.isEmpty() || token.isEmpty()) {
+    if (token.isEmpty()) {
+        return {{}, true};
+    }
+    if (api.isEmpty()) {
         return {};
     }
 
@@ -67,44 +66,34 @@ QString ShotMetadataClient::latestShot(const QString& apiOverride) const
 
     const QByteArray body = reply->readAll();
     const auto error = reply->error();
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     reply->deleteLater();
+    if (status == 401 || status == 403) {
+        return {{}, true};
+    }
     if (error != QNetworkReply::NoError || body.isEmpty()) {
         return {};
     }
 
-    const QJsonDocument document = QJsonDocument::fromJson(body);
-    if (document.isObject()) {
-        const QJsonObject object = document.object();
-        QString shot = firstShotFromJsonValue(
-            object.value(QStringLiteral("data")));
-        if (!shot.isEmpty()) {
-            return shot;
-        }
-        shot = firstShotFromJsonValue(object);
-        if (!shot.isEmpty()) {
-            return shot;
-        }
-    } else if (document.isArray()) {
-        const QString shot = firstShotFromJsonValue(document.array());
-        if (!shot.isEmpty()) {
-            return shot;
-        }
+    const QJsonObject object = QJsonDocument::fromJson(body).object();
+    const int code = object.value(QStringLiteral("code")).toVariant().toInt();
+    if (requiresLogin(code)) {
+        return {{}, true};
     }
-    return firstShotLikeText(QString::fromUtf8(body));
+    if (code != 20000) {
+        return {};
+    }
+    // WebScope reads the scalar data field from a successful /treeShot reply.
+    const QJsonValue data = object.value(QStringLiteral("data"));
+    const int shot = data.isString() ? data.toString().trimmed().toInt() : data.toInt();
+    return {shot > 0 ? QString::number(shot) : QString()};
 }
 
-bool ShotMetadataClient::loadSummary(const QString& shot,
-                                     QString* ip,
-                                     QString* pulse,
-                                     QString* it,
-                                     QString* time,
-                                     const QString& apiOverride) const
+ShotSummary ShotMetadataClient::loadSummary(const QString& shot, const QString& api,
+                                           const QHash<QString, QString>& properties)
 {
-    const auto properties = readApiSettings(rootPath_);
-    const QString api =
-        apiOverride.trimmed().isEmpty()
-            ? properties.value(QStringLiteral("ApiUrl"))
-            : apiOverride.trimmed();
+    ShotSummary summary;
+    summary.shot = shot;
     const QString token = properties.value(QStringLiteral("Token"));
     const QString prefix =
         properties.value(QStringLiteral("Authorization_Prefix"),
@@ -112,14 +101,14 @@ bool ShotMetadataClient::loadSummary(const QString& shot,
                                           QStringLiteral("Bearer")));
     const QString charset =
         properties.value(QStringLiteral("Charset"), QStringLiteral("UTF-8"));
-    if (api.isEmpty() || token.isEmpty() || shot.trimmed().isEmpty()) {
-        return false;
-    }
-
     bool shotOk = false;
-    const int shotNumber = shot.trimmed().toInt(&shotOk);
-    if (!shotOk) {
-        return false;
+    const int shotNumber = shot.toInt(&shotOk);
+    if (!shotOk || shotNumber <= 0 || api.isEmpty()) {
+        return summary;
+    }
+    if (token.isEmpty()) {
+        summary.status = SummaryStatus::SignInRequired;
+        return summary;
     }
 
     QNetworkAccessManager manager;
@@ -150,31 +139,23 @@ bool ShotMetadataClient::loadSummary(const QString& shot,
     if (!timer.isActive()) {
         reply->abort();
         reply->deleteLater();
-        return false;
+        return summary;
     }
 
     const QByteArray body = reply->readAll();
     const auto error = reply->error();
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     reply->deleteLater();
-    if (error != QNetworkReply::NoError || body.isEmpty()) {
-        return false;
-    }
-
     const QJsonObject root = QJsonDocument::fromJson(body).object();
-    const QString code =
-        root.value(QStringLiteral("code")).isString()
-            ? root.value(QStringLiteral("code")).toString()
-            : QString::number(
-                  root.value(QStringLiteral("code")).toInt());
-    if (code != QStringLiteral("20000")) {
-        return false;
+    const int code = root.value(QStringLiteral("code")).toVariant().toInt();
+    if (status == 401 || status == 403 || requiresLogin(code)) {
+        summary.status = SummaryStatus::SignInRequired;
+        return summary;
     }
-    const QJsonObject data =
-        root.value(QStringLiteral("data")).toObject();
-    if (data.isEmpty()) {
-        return false;
+    if (error != QNetworkReply::NoError || code != 20000) {
+        return summary;
     }
-
+    const QJsonObject data = root.value(QStringLiteral("data")).toObject();
     const auto scalarText = [](const QJsonValue& value) {
         if (value.isString()) {
             return value.toString().trimmed();
@@ -189,17 +170,12 @@ bool ShotMetadataClient::loadSummary(const QString& shot,
         return QString();
     };
 
-    if (ip) {
-        *ip = scalarText(data.value(QStringLiteral("pcrl01")));
+    summary.ip = scalarText(data.value(QStringLiteral("pcrl01")));
+    summary.pulse = scalarText(data.value(QStringLiteral("shot_len")));
+    summary.it = scalarText(data.value(QStringLiteral("iv")));
+    summary.time = scalarText(data.value(QStringLiteral("curr_time")));
+    if (!summary.ip.isEmpty() || !summary.pulse.isEmpty() || !summary.it.isEmpty() || !summary.time.isEmpty()) {
+        summary.status = SummaryStatus::Ready;
     }
-    if (pulse) {
-        *pulse = scalarText(data.value(QStringLiteral("shot_len")));
-    }
-    if (it) {
-        *it = scalarText(data.value(QStringLiteral("iv")));
-    }
-    if (time) {
-        *time = scalarText(data.value(QStringLiteral("curr_time")));
-    }
-    return true;
+    return summary;
 }

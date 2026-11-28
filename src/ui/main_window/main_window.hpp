@@ -31,6 +31,7 @@ class QShortcut;
 class QToolBar;
 class QToolButton;
 class PlotWidget;
+class LoginDialog;
 class RefreshCoordinator;
 struct PanelRefreshRequest;
 class SshTunnelManager;
@@ -39,22 +40,35 @@ class ThemeModeButton;
 class UserPreferences;
 class ShortcutDispatchTestAccess;
 
+struct LatestShotResult;
+
 class MainWindow final : public QMainWindow {
     Q_OBJECT
 
 public:
-    explicit MainWindow(QString rootPath, QWidget* parent = nullptr);
+    explicit MainWindow(QString rootPath, QWidget* parent = nullptr, SshTunnelManager* tunnel = nullptr);
     ~MainWindow() override;
+
+    void refreshApiLogin();
+    void applyShortcutBindings(const QVector<ShortcutBinding>& bindings);
+
+signals:
+    void apiLoginChanged();
+    void tabCommandRequested(ShortcutCommand command);
+    void shortcutBindingsChanged(const QVector<ShortcutBinding>& bindings);
+    void tabCaptionChanged(const QString& caption);
 
 protected:
     void changeEvent(QEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void showEvent(QShowEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     friend class ShortcutDispatchTestAccess;
 
     void buildUi();
+    void updateTabCaption();
     void loadDefaultEnvironment(bool useLatestWhenNoCurrentShot = false);
     void loadEnvironmentList(bool useLatestWhenNoCurrentShot = false);
     void openEnvironmentFile();
@@ -92,6 +106,7 @@ private:
     void applyLogoutStatus();
     void updateLoginActionIcon();
     void fetchLatestShotAsync(bool applyLatest = true);
+    void finishLatestShot(int generation, const LatestShotResult& result);
     void updateShotControlsFromConfig(const QString& preferredShot = {});
     void setAllPlotShots(const QString& shot);
     QString maxShotInConfig() const;
@@ -175,6 +190,7 @@ private:
     void setStatus(const QString& text);
     PlotWidget* currentPlotWidget() const;
     void schedulePointSync(PlotWidget* source, double x);
+    void retryShotSummary();
     void scheduleTopInfoUpdate(const QString& shot);
     void syncDisplayConfig();
     bool handleShortcutKey(QKeyEvent* event, QWidget* target);
@@ -200,6 +216,9 @@ private:
     std::unique_ptr<UserPreferences> preferences_;
     FontSettings fontSettings_;
     std::unique_ptr<ShotWorkflow> shotWorkflow_;
+    bool initialShotPending_ = false;
+    bool latestWaitingForTunnel_ = false;
+    bool applyLatestAfterTunnel_ = false;
     QString environmentPath_;
     QString exportBasePath_;
     LayoutConfig config_;
@@ -212,6 +231,7 @@ private:
     QLabel* statusLabel_ = nullptr;
     QLabel* rateLabel_ = nullptr;
     QLabel* topInfoLabel_ = nullptr;
+    QToolButton* summaryAction_ = nullptr;
     QLabel* ipInfoLabel_ = nullptr;
     QLabel* pulseInfoLabel_ = nullptr;
     QLabel* itInfoLabel_ = nullptr;
@@ -222,6 +242,7 @@ private:
     DataReadMode defaultRateMode_ = DataReadMode::Thin;
     DataReadMode globalRateMode_ = DataReadMode::Thin;
     QAction* loginAction_ = nullptr;
+    QPointer<LoginDialog> loginDialog_;
     QAction* sshAction_ = nullptr;
     QAction* saveAction_ = nullptr;
     QAction* exportAction_ = nullptr;

@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QString>
 
+class SshTunnelManager;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -22,17 +23,18 @@ public:
     };
 
     explicit LoginDialog(QString rootPath,
+                         SshTunnelManager& tunnel,
                          QWidget* parent = nullptr,
-                         QString apiOverride = {},
                          bool allowSkip = false);
 
 private:
     void loadProperties();
     void tryLogin();
+    void submitWhenConnected(const QString& userName, const QString& password, bool rememberPassword);
     void logout();
 
     QString rootPath_;
-    QString apiOverride_;
+    SshTunnelManager& tunnel_;
     QHash<QString, QString> properties_;
     QLineEdit* userEdit_ = nullptr;
     QLineEdit* passwordEdit_ = nullptr;

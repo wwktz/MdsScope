@@ -228,6 +228,10 @@ On macOS, the UI settings file (`mdsscope_ui.ini`) lives in the configuration
 directory above. The cache is in `~/Library/Caches/MdsScope/mdsscope/`, with
 the tree and signal indexes under `source_index/`.
 
+**Open** starts in the folder of the last configuration you successfully opened,
+including files opened from **Recent Files**. All tabs share this folder, and
+MdsScope remembers it across restarts.
+
 ### Configuration Formats
 
 MdsScope uses TOML as its native configuration format and also supports legacy
@@ -288,13 +292,39 @@ On Windows source builds, use the executable under `build\Release`:
 .\build\Release\transfer.exe --recursive --out-dir ".\converted" ".\resources\environment"
 ```
 
+## Workspace tabs
+
+Use **+** in the title bar to open a fresh copy of the startup `init` environment.
+Each tab keeps its own shot, curves, zoom and panel selection. Click a tab to
+switch, or use its close button to close it. Closing the last tab closes the window.
+
+| Action | macOS | Linux and Windows |
+| --- | --- | --- |
+| New window / new tab | ⌘N / ⌘T | Super+N / Super+T |
+| Close current window and its tabs | ⌘⇧W | Super+Shift+W |
+| Close current tab | ⌘W | Super+W |
+| Select tab 1–9 | ⌘1–⌘9 | Super+1–Super+9 |
+| Open web menu / focus Shot / refresh data | ⌘G, then W / I / F | Super+G, then W / I / F |
+| Global Rate / layout / export | ⌘G, then R / L / E | Super+G, then R / L / E |
+
+On Windows, Super is the Windows logo key. Linux and Windows also accept Ctrl
+in place of Super for these actions when the desktop handles a combination.
+Use the **L** prefix for the current panel (**Local**): ⌘L on macOS, Super+L on
+Linux and Windows. Then press R for Rate, S for Source, E for Export or P for
+Panel setup. The alternate prefix is Alt+L on Linux (Ctrl+L steps to the next
+shot) and Ctrl+L on Windows.
+Edit the bindings in **Keyboard Shortcuts → Tabs**, **Global** or **Current panel**.
+
 ## Connectivity
 
 ### Credential Storage
 
 MdsScope keeps API credentials and SSH passwords in the operating system’s
 credential service (Linux Secret Service, macOS Keychain, or Windows Credential
-Manager). On macOS, SSH host, port, username, mode and identity-file path are
+Manager). On macOS, selecting **Remember password** and signing in successfully
+replaces the saved EAST login in Keychain. Leaving it unchecked uses the
+entered account for this session. **Use Saved Credentials…** authorizes access
+to an existing login. SSH host, port, username, mode and identity-file path are
 stored in the user configuration so they can be edited even if a saved
 password requires Keychain authorization. **Test Connection** tries the values
 in the form. **Save** makes them the active SSH settings.
@@ -307,9 +337,11 @@ identity-file path.
 
 ### EAST HTTP Metadata API
 
-The EAST HTTP metadata endpoint is stored in `resources/APIurl`. It is used for
-latest shot lookup and the top-bar summary. Plot data continues to come from
-EAST MDSIP.
+MdsScope queries the EAST HTTP endpoint configured in `resources/APIurl` when
+it opens the initial tab, when you create a tab, and when you click **Latest**.
+Each new tab starts with the shot returned by `/treeShot`. Background checks
+leave the shot you are viewing in place. Sign in for the latest shot and
+the toolbar summary (Ip, Pulse, It and Time), or enter a shot number manually.
 
 ### SSH Remote Access
 

@@ -12,14 +12,6 @@
 
 class QObject;
 
-struct ShotSummary {
-    QString shot;
-    QString ip;
-    QString pulse;
-    QString it;
-    QString time;
-};
-
 class ShotWorkflow final {
 public:
     struct LatestRequest {
@@ -32,14 +24,8 @@ public:
         bool shouldApply = false;
     };
 
-    ShotWorkflow(QString rootPath,
-                 QObject* context,
+    ShotWorkflow(QObject* context,
                  std::function<void()> pollLatest);
-
-    QString fetchLatest(const QString& apiUrl) const;
-    bool fetchSummary(const QString& shot,
-                      ShotSummary* summary,
-                      const QString& apiUrl) const;
 
     LatestRequest beginLatestFetch(bool applyLatest);
     bool failLatestFetchStart();
@@ -51,18 +37,13 @@ public:
     void invalidateLatest();
 
     bool beginSummaryFetch(const QString& shot, int* generation);
-    void failSummaryFetchStart(const QString& shot, int generation);
-    bool completeSummaryFetch(int generation,
-                              const QString& shot,
-                              bool ok,
-                              const ShotSummary& summary);
+    bool completeSummaryFetch(int generation, const ShotSummary& summary);
     void clearSummary();
     void invalidateSummary();
     const ShotSummary& summary() const;
     const QString& pendingSummaryShot() const;
 
 private:
-    ShotMetadataClient metadata_;
     QTimer pollTimer_;
     QString latestShot_;
     bool latestFetchRunning_ = false;

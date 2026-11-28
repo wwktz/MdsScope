@@ -12,6 +12,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPointer>
+#include <QCoreApplication>
 #include <QThreadPool>
 
 void MainWindow::openExportDataDialog()
@@ -172,10 +173,7 @@ void MainWindow::exportDataForPanels(const QVector<QPair<int, int>>& panels,
     QThreadPool::globalInstance()->start(
         [self, request = std::move(request)] {
         const DataExportResult result = runDataExport(request);
-        if (!self) {
-            return;
-        }
-        QMetaObject::invokeMethod(self, [self, result] {
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, result] {
             if (!self) {
                 return;
             }

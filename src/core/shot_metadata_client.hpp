@@ -3,20 +3,27 @@
 
 #pragma once
 
+#include <QHash>
 #include <QString>
+
+struct LatestShotResult {
+    QString shot;
+    bool signInRequired = false;
+};
+
+enum class SummaryStatus { Unavailable, SignInRequired, Ready };
+
+struct ShotSummary {
+    QString shot;
+    QString ip;
+    QString pulse;
+    QString it;
+    QString time;
+    SummaryStatus status = SummaryStatus::Unavailable;
+};
 
 class ShotMetadataClient final {
 public:
-    explicit ShotMetadataClient(QString rootPath);
-
-    QString latestShot(const QString& apiOverride = {}) const;
-    bool loadSummary(const QString& shot,
-                     QString* ip,
-                     QString* pulse,
-                     QString* it,
-                     QString* time,
-                     const QString& apiOverride = {}) const;
-
-private:
-    QString rootPath_;
+    static LatestShotResult latestShot(const QString& api, const QHash<QString, QString>& properties);
+    static ShotSummary loadSummary(const QString& shot, const QString& api, const QHash<QString, QString>& properties);
 };

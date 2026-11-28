@@ -4,74 +4,14 @@
 #include "ssh_diagnostic.hpp"
 #include "ssh_tunnel_manager.hpp"
 #include "core/api_auth.hpp"
+#include "core/credential_store.hpp"
 #include "core/environment_io.hpp"
 #include "core/mds_helpers.hpp"
+#include "core/shot_metadata_client.hpp"
 #include "mds/mds_client.hpp"
 
 #include <QTextStream>
 #include <QElapsedTimer>
-#include <QEventLoop>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
-#include <QNetworkRequest>
-#include <QTimer>
-#include <QUrl>
-
-namespace {
-QJsonObject postJson(const QString& url,
-                     const QByteArray& authorization,
-                     const QJsonObject& payload,
-                     QString* error)
-{
-    QNetworkAccessManager manager;
-    QNetworkRequest request{QUrl(url)};
-    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=UTF-8"));
-    request.setRawHeader("Authorization", authorization);
-    request.setRawHeader("User-Agent", "MdsScope/ssh-diagnostic");
-    request.setTransferTimeout(5000);
-
-    QEventLoop loop;
-    QTimer timer;
-    timer.setSingleShot(true);
-    QNetworkReply* reply = manager.post(request, QJsonDocument(payload).toJson(QJsonDocument::Compact));
-    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-    timer.start(5000);
-    loop.exec();
-    if (!timer.isActive()) {
-        reply->abort();
-        reply->deleteLater();
-        *error = QStringLiteral("request timed out");
-        return {};
-    }
-    const QByteArray body = reply->readAll();
-    const auto replyError = reply->error();
-    const QString replyErrorText = reply->errorString();
-    reply->deleteLater();
-    if (replyError != QNetworkReply::NoError) {
-        *error = replyErrorText;
-        return {};
-    }
-    const QJsonObject object = QJsonDocument::fromJson(body).object();
-    if (object.isEmpty()) {
-        *error = QStringLiteral("empty or invalid JSON response");
-    }
-    return object;
-}
-
-QString scalarText(const QJsonValue& value)
-{
-    if (value.isString()) {
-        return value.toString().trimmed();
-    }
-    if (value.isDouble()) {
-        return QString::number(value.toDouble(), 'g', 8);
-    }
-    return {};
-}
-}
 
 int runSshTunnelBenchmark(const QString& configPath, const QString& shotOverride)
 {
@@ -146,8 +86,19 @@ int runSshApiTest(const QString& rootPath)
     const auto properties = readApiSettings(rootPath);
     const QString originalApi = properties.value(QStringLiteral("ApiUrl")).trimmed();
     const QString token = properties.value(QStringLiteral("Token")).trimmed();
-    if (originalApi.isEmpty() || token.isEmpty()) {
-        err << "API URL or cached token is missing." << Qt::endl;
+    if (originalApi.isEmpty()) {
+        err << "Missing EAST API URL." << Qt::endl;
+        return 2;
+    }
+    if (token.isEmpty()) {
+#ifdef Q_OS_MACOS
+        if (macApiNeedsUserAction()) {
+            err << "Access to the saved login was not granted." << Qt::endl;
+        } else
+#endif
+        {
+            err << "No API login token is available." << Qt::endl;
+        }
         return 2;
     }
 
@@ -158,28 +109,18 @@ int runSshApiTest(const QString& rootPath)
         err << "SSH API tunnel setup failed: " << error << Qt::endl;
         return 3;
     }
-    const QString prefix = properties.value(QStringLiteral("Authorization_Prefix"), QStringLiteral("Bearer"));
-    const QByteArray authorization = (prefix + ' ' + token).toUtf8();
-    const QJsonObject latestRoot = postJson(api + QStringLiteral("/treeShot"), authorization, {}, &error);
-    const QString latest = firstShotFromJsonValue(latestRoot.value(QStringLiteral("data")));
-    if (latest.isEmpty()) {
-        err << "Latest shot request failed: " << error << Qt::endl;
+    const auto latest = ShotMetadataClient::latestShot(api, properties);
+    if (latest.shot.isEmpty()) {
+        err << (latest.signInRequired ? "Sign in to get the latest shot." : "Latest shot unavailable.") << Qt::endl;
         return 4;
     }
-
-    QJsonObject payload;
-    payload.insert(QStringLiteral("treeshot"), latest.toInt());
-    const QJsonObject summaryRoot = postJson(api + QStringLiteral("/pcsEastTree"), authorization, payload, &error);
-    const QJsonObject data = summaryRoot.value(QStringLiteral("data")).toObject();
-    if (data.isEmpty()) {
-        err << "Shot summary request failed: " << error << Qt::endl;
+    out << "ssh-api\tlatest=" << latest.shot << Qt::endl;
+    const auto summary = ShotMetadataClient::loadSummary(latest.shot, api, properties);
+    if (summary.status != SummaryStatus::Ready) {
+        err << "Shot summary unavailable for " << latest.shot << Qt::endl;
         return 5;
     }
-    out << "ssh-api"
-        << "\tlatest=" << latest
-        << "\tip=" << scalarText(data.value(QStringLiteral("pcrl01")))
-        << "\tpulse=" << scalarText(data.value(QStringLiteral("shot_len")))
-        << "\tit=" << scalarText(data.value(QStringLiteral("iv")))
-        << "\ttime=" << scalarText(data.value(QStringLiteral("curr_time"))) << Qt::endl;
+    out << "ip=" << summary.ip << "\tpulse=" << summary.pulse
+        << "\tit=" << summary.it << "\ttime=" << summary.time << Qt::endl;
     return 0;
 }

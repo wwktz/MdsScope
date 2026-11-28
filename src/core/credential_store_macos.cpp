@@ -129,6 +129,12 @@ struct KeychainSession {
 };
 
 KeychainSession session;
+// All legacy Keychain calls share session.mutex because the no-UI switch is process-wide.
+const CFStringRef apiService = CFSTR("org.mdsscope.api.credentials");
+std::optional<CredentialStoreReadResult> apiRecord;
+QByteArray apiPayload;
+std::optional<QByteArray> sessionLogin;
+bool temporaryLogin = false;
 
 CredentialStoreReadResult readKeychainItem(
     QByteArray* payload,
@@ -217,6 +223,10 @@ QString credentialStoreName()
 void beginMacKeychainSession()
 {
     QMutexLocker lock(&session.mutex);
+    apiRecord.reset();
+    apiPayload.clear();
+    sessionLogin.reset();
+    temporaryLogin = false;
     session.payload.clear();
     session.error.clear();
     session.result = readKeychainItem(&session.payload, &session.error, false);
@@ -275,28 +285,16 @@ CredentialStoreReadResult readNativeCredential(QByteArray* payload, QString* err
     return *session.result;
 }
 
-bool writeNativeCredential(
-    const QByteArray& payload,
-    QString* error)
+namespace {
+OSStatus storeItem(CFStringRef service, const QByteArray& payload)
 {
-    QMutexLocker lock(&session.mutex);
-    if (needsAuthorization()) {
-        if (error) {
-            *error = session.error;
-        }
-        return false;
-    }
-    const CfOwner query(createBaseQuery());
+    const CfOwner query(createBaseQuery(service));
     const CfOwner data(CFDataCreate(
         kCFAllocatorDefault,
         reinterpret_cast<const UInt8*>(payload.constData()),
         static_cast<CFIndex>(payload.size())));
     if (!query.get() || !data.get()) {
-        if (error) {
-            *error =
-                QStringLiteral("Could not create Keychain item");
-        }
-        return false;
+        return errSecAllocate;
     }
 
     const void* attributeKeys[] = {kSecValueData};
@@ -309,23 +307,109 @@ bool writeNativeCredential(
         &kCFTypeDictionaryKeyCallBacks,
         &kCFTypeDictionaryValueCallBacks));
     if (!attributes.get()) {
-        if (error) {
-            *error = QStringLiteral(
-                "Could not create Keychain attributes");
-        }
+        return errSecAllocate;
+    }
+    auto* item = static_cast<CFMutableDictionaryRef>(const_cast<void*>(query.get()));
+    const OSStatus updated = SecItemUpdate(item, static_cast<CFDictionaryRef>(attributes.get()));
+    if (updated != errSecItemNotFound) {
+        return updated;
+    }
+    CFDictionarySetValue(item, kSecValueData, data.get());
+    const OSStatus added = SecItemAdd(item, nullptr);
+    if (added == errSecDuplicateItem) {
+        CFDictionaryRemoveValue(item, kSecValueData);
+        return SecItemUpdate(item, static_cast<CFDictionaryRef>(attributes.get()));
+    }
+    return added;
+}
+
+void readApiRecord()
+{
+    if (!apiRecord) {
+        apiRecord = readKeychainItem(&apiPayload, nullptr, false, apiService);
+    }
+}
+}
+
+CredentialStoreReadResult readMacApiCredential(QByteArray* payload)
+{
+    QMutexLocker lock(&session.mutex);
+    if (sessionLogin) {
+        *payload = *sessionLogin;
+        return CredentialStoreReadResult::Found;
+    }
+    readApiRecord();
+    *payload = apiPayload;
+    return *apiRecord;
+}
+
+bool macApiNeedsUserAction()
+{
+    QMutexLocker lock(&session.mutex);
+    readApiRecord();
+    if (*apiRecord == CredentialStoreReadResult::NotFound) {
+        return needsAuthorization();
+    }
+    return *apiRecord == CredentialStoreReadResult::AccessDenied || *apiRecord == CredentialStoreReadResult::Error;
+}
+
+bool authorizeMacApiAccess(QString* error)
+{
+    QMutexLocker lock(&session.mutex);
+    readApiRecord();
+    if (*apiRecord == CredentialStoreReadResult::NotFound) {
+        lock.unlock();
+        if (!authorizeMacKeychainAccess(error)) return false;
+        lock.relock();
+        sessionLogin.reset();
+        return true;
+    }
+    if (*apiRecord != CredentialStoreReadResult::Found) {
+        apiRecord = readKeychainItem(&apiPayload, error, true, apiService);
+    }
+    if (*apiRecord != CredentialStoreReadResult::Found) return false;
+    sessionLogin.reset();
+    return true;
+}
+
+void useMacApiSession(const QByteArray& payload, bool temporary)
+{
+    QMutexLocker lock(&session.mutex);
+    sessionLogin = payload;
+    temporaryLogin = temporary;
+}
+
+bool signOutTemporaryMacLogin()
+{
+    QMutexLocker lock(&session.mutex);
+    if (!sessionLogin || !temporaryLogin) return false;
+    sessionLogin = QByteArray{};
+    return true;
+}
+
+bool saveMacApiCredential(const QByteArray& payload, bool interactive, QString* error)
+{
+    QMutexLocker lock(&session.mutex);
+    const auto write = [&] { return storeItem(apiService, payload); };
+    const OSStatus status = interactive ? write() : withoutKeychainUI(write);
+    if (status != errSecSuccess) {
+        setStatusError(error, status, QStringLiteral("Keychain save"));
         return false;
     }
+    apiRecord = CredentialStoreReadResult::Found;
+    apiPayload = payload;
+    sessionLogin.reset();
+    return true;
+}
 
-    const OSStatus status = withoutKeychainUI([&] {
-        const auto item = static_cast<CFDictionaryRef>(query.get());
-        const OSStatus updated = SecItemUpdate(item, static_cast<CFDictionaryRef>(attributes.get()));
-        if (updated != errSecItemNotFound) {
-            return updated;
-        }
-        CFDictionarySetValue(static_cast<CFMutableDictionaryRef>(const_cast<void*>(query.get())),
-                             kSecValueData, data.get());
-        return SecItemAdd(item, nullptr);
-    });
+bool writeNativeCredential(const QByteArray& payload, QString* error)
+{
+    QMutexLocker lock(&session.mutex);
+    if (needsAuthorization()) {
+        if (error) *error = session.error;
+        return false;
+    }
+    const OSStatus status = withoutKeychainUI([&] { return storeItem(CFSTR("org.mdsscope.credentials"), payload); });
     if (status != errSecSuccess) {
         setStatusError(
             error, status, QStringLiteral("Keychain save"));

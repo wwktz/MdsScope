@@ -46,7 +46,7 @@ int main(int argc, char** argv)
     QVector<ShortcutBinding> bindings =
         defaultShortcutBindings();
     bool ok = true;
-    ok &= expect(bindings.size() == 37,
+    ok &= expect(bindings.size() == 50,
                  "unexpected shortcut count");
     const QHash<QString, QString> expectedAlternatives{
 #ifdef Q_OS_MACOS
@@ -60,8 +60,19 @@ int main(int argc, char** argv)
     for (const ShortcutBinding& binding : std::as_const(bindings)) {
         ok &= expect(!binding.sequence.isEmpty(),
                      "default shortcut is empty");
+        QString expectedAlternative = expectedAlternatives.value(binding.id);
+#ifndef Q_OS_MACOS
+        if (binding.category == "Global" || binding.category == "Tabs" || binding.category == "Current panel") {
+            expectedAlternative = binding.sequence.toString(QKeySequence::PortableText);
+#ifdef Q_OS_LINUX
+            expectedAlternative.replace("Meta+", binding.category == "Current panel" ? "Alt+" : "Ctrl+");
+#else
+            expectedAlternative.replace("Meta+", "Ctrl+");
+#endif
+        }
+#endif
         ok &= expect(binding.alternative.toString(QKeySequence::PortableText)
-                         == expectedAlternatives.value(binding.id),
+                         == expectedAlternative,
                      "unexpected default alternative shortcut");
     }
 
@@ -104,7 +115,7 @@ int main(int argc, char** argv)
 #ifdef Q_OS_MACOS
     const QString expectedRefresh = QStringLiteral("Ctrl+G, F");
 #else
-    const QString expectedRefresh = QStringLiteral("Ctrl+Shift+R");
+    const QString expectedRefresh = QStringLiteral("Meta+G, F");
 #endif
     ok &= expect(refreshData->sequence.toString(QKeySequence::PortableText) == expectedRefresh,
                  "unexpected default refresh shortcut");
@@ -114,11 +125,11 @@ int main(int argc, char** argv)
         "Reset All should default to Ctrl+R, A");
     ok &= expect(
         globalRate->sequence.toString(QKeySequence::PortableText)
-            == QStringLiteral("Ctrl+G, R"),
+            == QString(expectedRefresh).replace(", F", ", R"),
         "global Rate shortcut should use the global prefix");
     ok &= expect(
         panelRate->sequence.toString(QKeySequence::PortableText)
-            == QStringLiteral("Ctrl+T, R"),
+            == QString(expectedRefresh).replace("G, F", "L, R"),
         "panel Rate shortcut should use the current-panel prefix");
 #ifdef Q_OS_LINUX
     ok &= expect(

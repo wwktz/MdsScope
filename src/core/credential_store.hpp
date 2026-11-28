@@ -16,6 +16,12 @@ enum class CredentialStoreReadResult {
 
 #ifdef Q_OS_MACOS
 bool macKeychainNeedsUserAction();
+bool macApiNeedsUserAction();
+bool authorizeMacApiAccess(QString* error);
+CredentialStoreReadResult readMacApiCredential(QByteArray* payload);
+bool saveMacApiCredential(const QByteArray& payload, bool interactive, QString* error);
+void useMacApiSession(const QByteArray& payload, bool temporary);
+bool signOutTemporaryMacLogin();
 bool useMacCredentialForCurrentSession(const QByteArray& payload);
 void beginMacKeychainSession();
 bool authorizeMacKeychainAccess(QString* error);

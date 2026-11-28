@@ -3,7 +3,7 @@
 
 cmake_minimum_required(VERSION 3.16)
 
-project(MdsScope VERSION 5.14.4 LANGUAGES CXX)
+project(MdsScope VERSION 5.14.5 LANGUAGES CXX)
 
 execute_process(
     COMMAND git rev-parse --short=9 HEAD
@@ -266,6 +266,7 @@ target_link_libraries(mdsscope_ui_support PRIVATE
 )
 
 add_library(mdsscope_ui STATIC
+    src/ui/workspace_window.cpp
     src/ui/main_window/main_window.hpp
     src/ui/main_window/about_dialog.cpp
     src/ui/main_window/window.cpp
@@ -543,6 +544,21 @@ if(MDS_SCOPE_BUILD_TESTS)
     add_test(NAME shortcut_dispatch COMMAND shortcut_dispatch_test)
     set_tests_properties(shortcut_dispatch PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(workspace_tabs_test tests/workspace_tabs_test.cpp src/app/theme_runtime.cpp)
+    mdsscope_configure_target(workspace_tabs_test)
+    target_link_libraries(workspace_tabs_test PRIVATE mdsscope_ui Qt6::Network)
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(workspace_tabs_test PRIVATE Qt6::DBus)
+    endif()
+    add_test(NAME workspace_tabs COMMAND workspace_tabs_test)
+    set_tests_properties(workspace_tabs PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(mds_shot_test tests/mds_shot_test.cpp)
+    mdsscope_configure_target(mds_shot_test)
+    target_link_libraries(mds_shot_test PRIVATE mdsscope_mds Qt6::Network Qt6::Concurrent)
+    add_test(NAME mds_shot COMMAND mds_shot_test)
+    set_tests_properties(mds_shot PROPERTIES TIMEOUT 20)
 
     add_executable(shot_workflow_test
         tests/shot_workflow_test.cpp

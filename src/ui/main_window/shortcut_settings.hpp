@@ -8,6 +8,19 @@
 #include <QVector>
 
 enum class ShortcutCommand {
+    NewTab,
+    CloseTab,
+    NewWindow,
+    CloseWindow,
+    Tab1,
+    Tab2,
+    Tab3,
+    Tab4,
+    Tab5,
+    Tab6,
+    Tab7,
+    Tab8,
+    Tab9,
     OpenFile,
     OpenRecentFiles,
     OpenWebMenu,
@@ -46,6 +59,11 @@ enum class ShortcutCommand {
     MenuRight,
     MenuActivate,
 };
+
+inline bool isTabShortcut(ShortcutCommand command)
+{
+    return command >= ShortcutCommand::NewTab && command <= ShortcutCommand::Tab9;
+}
 
 struct ShortcutBinding {
     ShortcutCommand command;

@@ -158,6 +158,8 @@ int main(int argc, char** argv)
     shotLegendSpec.signalSpecs[1].yExpr = QStringLiteral("signal_b");
     shotLegendSpec.signalSpecs[1].shot = QStringLiteral("fixed");
     shotLegendPlot.setSpec(shotLegendSpec);
+    shotLegendPlot.setSeries(0, first);
+    shotLegendPlot.setSeries(1, second);
     PlotWidgetTestAccess::markRenderCachesClean(shotLegendPlot);
     shotLegendPlot.setShot(QStringLiteral("101"));
     const QStringList& shotLegendLabels =
@@ -166,7 +168,8 @@ int main(int argc, char** argv)
             != QStringList{QStringLiteral("signal_a 101"),
                            QStringLiteral("signal_b fixed")}
         || !PlotWidgetTestAccess::baseCachesDirty(shotLegendPlot)
-        || PlotWidgetTestAccess::polylineCacheDirty(shotLegendPlot)) {
+        || !PlotWidgetTestAccess::polylineCacheDirty(shotLegendPlot)
+        || shotLegendPlot.hasSeriesData(0) || !shotLegendPlot.hasSeriesData(1)) {
         return 12;
     }
 

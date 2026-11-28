@@ -14,18 +14,23 @@
 
 #include <utility>
 
-MainWindow::MainWindow(QString rootPath, QWidget* parent)
+MainWindow::MainWindow(QString rootPath, QWidget* parent, SshTunnelManager* tunnel)
     : QMainWindow(parent)
     , rootPath_(std::move(rootPath))
     , preferences_(
           std::make_unique<UserPreferences>(uiSettingsPath(rootPath_)))
     , fontSettings_(loadFontSettings(rootPath_))
     , shotWorkflow_(std::make_unique<ShotWorkflow>(
-          rootPath_, this, [this] { fetchLatestShotAsync(false); }))
+          this, [this] {
+              if (isVisible()) {
+                  retryShotSummary();
+                  fetchLatestShotAsync(false);
+              }
+          }))
     , refresh_(std::make_unique<RefreshCoordinator>())
 {
     setWindowIcon(appIcon());
-    sshTunnelManager_ = new SshTunnelManager(this);
+    sshTunnelManager_ = tunnel ? tunnel : new SshTunnelManager(this);
     environmentPath_ = appEnvironmentDir(rootPath_);
     // Merging the bundled source index (~22k lines) is only needed once the
     // user opens the Data Source dialog or a fetch records a signal, both of
@@ -68,6 +73,11 @@ MainWindow::MainWindow(QString rootPath, QWidget* parent)
         // Queueing lets the original preparation return before the latest data
         // request resumes. Obsolete reads are discarded by their generation;
         // the persistent SSH forwarding process remains untouched.
+        if (latestWaitingForTunnel_ && !sshTunnelManager_->preparationInProgress()) {
+            latestWaitingForTunnel_ = false;
+            const bool applyLatest = std::exchange(applyLatestAfterTunnel_, false);
+            fetchLatestShotAsync(applyLatest);
+        }
         const RefreshCoordinator::SshPendingWork work =
             refresh_->takeSshPendingWork();
         bool resumeFullRefresh = work.global;
@@ -133,6 +143,22 @@ MainWindow::MainWindow(QString rootPath, QWidget* parent)
     });
 }
 
+void MainWindow::showEvent(QShowEvent* event)
+{
+    QMainWindow::showEvent(event);
+    QTimer::singleShot(0, this, [this] {
+        if (shotWorkflow_->summary().shot.isEmpty()) updateTopInfoLabels();
+        else retryShotSummary();
+    });
+    if (initialShotPending_) {
+        QTimer::singleShot(0, this, [this] {
+            if (isVisible() && initialShotPending_ && !shotWorkflow_->latestFetchRunning()) {
+                fetchLatestShotAsync(false);
+            }
+        });
+    }
+}
+
 MainWindow::~MainWindow()
 {
     if (qApp) {
@@ -144,6 +170,4 @@ MainWindow::~MainWindow()
     refresh_->invalidateDataFetch();
     shotWorkflow_->invalidateLatest();
     shotWorkflow_->invalidateSummary();
-    QThreadPool::globalInstance()->clear();
-    QThreadPool::globalInstance()->waitForDone();
 }

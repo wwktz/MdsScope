@@ -6,7 +6,6 @@
 #include "ssh_settings.hpp"
 
 #include <QHash>
-#include <QJsonValue>
 #include <QString>
 
 struct ApiLoginResult {
@@ -27,11 +26,13 @@ QString readApiUrl(const QString& rootPath);
 QHash<QString, QString> readApiSettings(const QString& rootPath);
 bool tokenExpiresSoon(const QString& token);
 bool loadCachedAuth(CachedAuth* auth);
+bool loadApiAuth(CachedAuth* auth);
 bool saveCachedAuth(
     const CachedAuth& auth,
     QString* error = nullptr);
 bool acceptRenewedApiAuth(const CachedAuth& auth);
 #ifdef Q_OS_MACOS
+bool rememberMacApiLogin(const CachedAuth& auth, QString* error);
 bool useApiLoginForSession(const QString& userName, const QString& token);
 #endif
 bool clearCachedApiAuth();
@@ -39,5 +40,3 @@ ApiLoginResult requestApiToken(const QString& api,
                                const QString& charset,
                                const QString& userName,
                                const QString& password);
-QString firstShotLikeText(const QString& text);
-QString firstShotFromJsonValue(const QJsonValue& value);

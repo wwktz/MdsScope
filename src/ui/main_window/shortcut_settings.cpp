@@ -29,6 +29,26 @@ QKeySequence macAlternative(const char* text)
     return {};
 #endif
 }
+
+ShortcutBinding workspaceShortcut(ShortcutCommand command, const QString& id,
+                                 const QString& category, const QString& label,
+                                 const QString& keys)
+{
+    auto control = QKeySequence::fromString("Ctrl+" + keys, QKeySequence::PortableText);
+#ifdef Q_OS_MACOS
+    return {command, id, category, label, control, {}};
+#else
+#ifdef Q_OS_LINUX
+    // Ctrl+L already steps to the next shot on Linux.
+    if (category == QStringLiteral("Current panel")) {
+        control = QKeySequence::fromString("Alt+" + keys, QKeySequence::PortableText);
+    }
+#endif
+    const auto super = QKeySequence::fromString("Meta+" + keys, QKeySequence::PortableText);
+    return {command, id, category, label, super, control};
+#endif
+}
+
 }
 
 QVector<ShortcutBinding> defaultShortcutBindings()
@@ -70,17 +90,11 @@ QVector<ShortcutBinding> defaultShortcutBindings()
 #ifdef Q_OS_MACOS
     // Qt's portable Ctrl maps to the Mac's Command key.
     const QKeySequence maximizePanel = shortcut("Ctrl+F");
-    const QKeySequence openWebMenu = shortcut("Ctrl+G, W");
-    const QKeySequence focusShot = shortcut("Ctrl+G, I");
-    const QKeySequence refreshData = shortcut("Ctrl+G, F");
 #else
     const QKeySequence maximizePanel = shortcut("Ctrl+M");
-    const QKeySequence openWebMenu = shortcut("Ctrl+W");
-    const QKeySequence focusShot = shortcut("I");
-    const QKeySequence refreshData = shortcut("Ctrl+Shift+R");
 #endif
 
-    return {
+    QVector<ShortcutBinding> bindings{
         {ShortcutCommand::OpenFile, "open_file", "General", "Open file", shortcut("Ctrl+O"), {}},
         {ShortcutCommand::OpenRecentFiles, "open_recent_files", "General", "Open recent files", shortcut("Ctrl+Shift+O"), {}},
         {ShortcutCommand::Save, "save", "General", "Save", shortcut("Ctrl+S"), {}},
@@ -92,12 +106,12 @@ QVector<ShortcutBinding> defaultShortcutBindings()
         // valid now that this command behaves as a general Escape equivalent.
         {ShortcutCommand::Escape, "exit_point", "General", "Escape / cancel", escape, escapeAlternative},
 
-        {ShortcutCommand::GlobalRate, "global_rate", "Global", "Global Rate", shortcut("Ctrl+G, R"), {}},
-        {ShortcutCommand::GlobalLayout, "global_layout", "Global", "Layout setup", shortcut("Ctrl+G, L"), {}},
-        {ShortcutCommand::GlobalExport, "global_export", "Global", "Export data", shortcut("Ctrl+E"), {}},
-        {ShortcutCommand::OpenWebMenu, "open_web_menu", "Global", "Open web menu", openWebMenu, {}},
-        {ShortcutCommand::FocusShot, "focus_shot", "Global", "Focus shot input", focusShot, {}},
-        {ShortcutCommand::RefreshData, "refresh_data", "Global", "Refresh data", refreshData, {}},
+        workspaceShortcut(ShortcutCommand::GlobalRate, "global_rate", "Global", "Global Rate", "G, R"),
+        workspaceShortcut(ShortcutCommand::GlobalLayout, "global_layout", "Global", "Layout setup", "G, L"),
+        workspaceShortcut(ShortcutCommand::GlobalExport, "global_export", "Global", "Export data", "G, E"),
+        workspaceShortcut(ShortcutCommand::OpenWebMenu, "open_web_menu", "Global", "Open web menu", "G, W"),
+        workspaceShortcut(ShortcutCommand::FocusShot, "focus_shot", "Global", "Focus shot input", "G, I"),
+        workspaceShortcut(ShortcutCommand::RefreshData, "refresh_data", "Global", "Refresh data", "G, F"),
 
         {ShortcutCommand::MaximizePanel, "maximize_panel", "Panel", "Maximize panel", maximizePanel, {}},
         {ShortcutCommand::ResetCurrentScale, "reset_current_scale", "Panel", "Reset current scale", shortcut("Ctrl+R, C"), {}},
@@ -118,16 +132,26 @@ QVector<ShortcutBinding> defaultShortcutBindings()
         {ShortcutCommand::PanelUp, "panel_up", "Panel navigation", "Select panel up", panelUp, macAlternative("K")},
         {ShortcutCommand::PanelRight, "panel_right", "Panel navigation", "Select panel right", panelRight, macAlternative("L")},
 
-        {ShortcutCommand::PanelRate, "panel_rate", "Current panel", "Rate", shortcut("Ctrl+T, R"), {}},
-        {ShortcutCommand::PanelSourceSetup, "panel_source_setup", "Current panel", "Source setup", shortcut("Ctrl+T, S"), {}},
-        {ShortcutCommand::PanelExport, "panel_export", "Current panel", "Export", shortcut("Ctrl+T, E"), {}},
-        {ShortcutCommand::PanelSetup, "panel_setup", "Current panel", "Panel setup", shortcut("Ctrl+T, P"), {}},
+        workspaceShortcut(ShortcutCommand::PanelRate, "panel_rate", "Current panel", "Rate", "L, R"),
+        workspaceShortcut(ShortcutCommand::PanelSourceSetup, "panel_source_setup", "Current panel", "Source setup", "L, S"),
+        workspaceShortcut(ShortcutCommand::PanelExport, "panel_export", "Current panel", "Export", "L, E"),
+        workspaceShortcut(ShortcutCommand::PanelSetup, "panel_setup", "Current panel", "Panel setup", "L, P"),
 
         {ShortcutCommand::MenuLeft, "menu_left", "Popup menu navigation", "Move left / close submenu", menuLeft, {}},
         {ShortcutCommand::MenuDown, "menu_down", "Popup menu navigation", "Move down", menuDown, {}},
         {ShortcutCommand::MenuUp, "menu_up", "Popup menu navigation", "Move up", menuUp, {}},
         {ShortcutCommand::MenuRight, "menu_right", "Popup menu navigation", "Move right / open submenu", menuRight, {}},
     };
+    bindings.append(workspaceShortcut(ShortcutCommand::NewTab, "new_tab", "Tabs", "New tab", "T"));
+    bindings.append(workspaceShortcut(ShortcutCommand::CloseTab, "close_tab", "Tabs", "Close tab", "W"));
+    bindings.append(workspaceShortcut(ShortcutCommand::NewWindow, "new_window", "Tabs", "New window", "N"));
+    bindings.append(workspaceShortcut(ShortcutCommand::CloseWindow, "close_window", "Tabs", "Close window", "Shift+W"));
+    for (int number = 1; number <= 9; ++number) {
+        const auto command = static_cast<ShortcutCommand>(static_cast<int>(ShortcutCommand::Tab1) + number - 1);
+        bindings.append(workspaceShortcut(command, QStringLiteral("tab_%1").arg(number), "Tabs",
+                                          QStringLiteral("Switch to tab %1").arg(number), QString::number(number)));
+    }
+    return bindings;
 }
 
 QVector<ShortcutBinding> loadShortcutBindings(const QString& rootPath)
@@ -135,9 +159,7 @@ QVector<ShortcutBinding> loadShortcutBindings(const QString& rootPath)
     QVector<ShortcutBinding> bindings = defaultShortcutBindings();
     QSettings settings(uiSettingsPath(rootPath), QSettings::IniFormat);
     settings.beginGroup(shortcutSettingsGroup());
-#ifdef Q_OS_MACOS
-    const bool legacyMacDefaults = settings.value(QStringLiteral("defaults_version")).toInt() < 1;
-#endif
+    const int version = settings.value(QStringLiteral("defaults_version")).toInt();
     const bool hasRefreshBinding =
         settings.contains(QStringLiteral("refresh_data"));
     for (ShortcutBinding& binding : bindings) {
@@ -148,7 +170,7 @@ QVector<ShortcutBinding> loadShortcutBindings(const QString& rootPath)
             settings.value(binding.id).toString(),
             QKeySequence::PortableText);
 #ifdef Q_OS_MACOS
-        if (legacyMacDefaults) {
+        if (version < 1) {
             const bool oldWeb = binding.command == ShortcutCommand::OpenWebMenu
                 && (storedSequence == shortcut("Ctrl+W") || storedSequence == shortcut("Meta+W"));
             const bool oldShot = binding.command == ShortcutCommand::FocusShot
@@ -162,6 +184,25 @@ QVector<ShortcutBinding> loadShortcutBindings(const QString& rootPath)
             }
         }
 #endif
+        if (version < 2 && binding.category == QStringLiteral("Global")) {
+            bool oldDefault = binding.command == ShortcutCommand::GlobalExport && storedSequence == shortcut("Ctrl+E");
+#ifndef Q_OS_MACOS
+            oldDefault = oldDefault
+                || ((binding.command == ShortcutCommand::GlobalRate || binding.command == ShortcutCommand::GlobalLayout)
+                    && storedSequence == binding.alternative)
+                || (binding.command == ShortcutCommand::OpenWebMenu && storedSequence == shortcut("Ctrl+W"))
+                || (binding.command == ShortcutCommand::FocusShot && storedSequence == shortcut("I"))
+                || (binding.command == ShortcutCommand::RefreshData && storedSequence == shortcut("Ctrl+Shift+R"));
+#endif
+            if (oldDefault) {
+                storedSequence = binding.sequence;
+            }
+        }
+        if (version < 3 && binding.category == QStringLiteral("Current panel")
+            && storedSequence.count() == 2 && storedSequence[0] == shortcut("Ctrl+T")[0]
+            && storedSequence[1] == binding.sequence[1]) {
+            storedSequence = binding.sequence;
+        }
         // Migrate earlier Reset All defaults to the current Reset-then-All
         // sequence while preserving every other customized binding.
         const bool outdatedResetAllDefault =
@@ -184,6 +225,12 @@ QVector<ShortcutBinding> loadShortcutBindings(const QString& rootPath)
         const QKeySequence storedAlternative = QKeySequence::fromString(
             settings.value(alternativeKey).toString(),
             QKeySequence::PortableText);
+#ifndef Q_OS_MACOS
+        if (((version < 2 && binding.category == QStringLiteral("Global"))
+             || (version < 3 && binding.category == QStringLiteral("Current panel"))) && storedAlternative.isEmpty()) {
+            continue; // Older profiles saved an empty alternative for every action.
+        }
+#endif
 #ifdef Q_OS_LINUX
         const bool legacyEscapeDefault =
             binding.command == ShortcutCommand::Escape
@@ -205,9 +252,7 @@ void saveShortcutBindings(const QString& rootPath,
 {
     QSettings settings(uiSettingsPath(rootPath), QSettings::IniFormat);
     settings.beginGroup(shortcutSettingsGroup());
-#ifdef Q_OS_MACOS
-    settings.setValue(QStringLiteral("defaults_version"), 1);
-#endif
+    settings.setValue(QStringLiteral("defaults_version"), 3);
     for (const ShortcutBinding& binding : bindings) {
         settings.setValue(
             binding.id,

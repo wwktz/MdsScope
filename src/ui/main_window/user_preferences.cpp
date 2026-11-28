@@ -3,7 +3,6 @@
 
 #include "user_preferences.hpp"
 
-#include <QDir>
 #include <QFileInfo>
 #include <QSettings>
 
@@ -70,30 +69,29 @@ void UserPreferences::setDefaultReadMode(DataReadMode mode)
         .setValue(QStringLiteral("rate/default_mode"), static_cast<int>(mode));
 }
 
-QString UserPreferences::rememberedFileDialogDir(
-    const QString& fallback) const
+QString UserPreferences::openConfigDir(const QString& fallback) const
 {
-    const QString savedPath =
-        settingsFor(settingsPath_)
-            .value(QStringLiteral("files/last_dir"))
-            .toString()
-            .trimmed();
-    return !savedPath.isEmpty() && QDir(savedPath).exists()
-               ? QDir(savedPath).absolutePath()
-               : fallback;
+    // Keep the existing key so upgrades retain the user's last directory.
+    const QString dir = settingsFor(settingsPath_).value(QStringLiteral("files/last_dir")).toString();
+    return QFileInfo(dir).isDir() ? dir : fallback;
 }
 
-void UserPreferences::rememberFileDialogDir(const QString& path)
+QString UserPreferences::saveConfigDir(const QString& fallback) const
 {
-    const QFileInfo info(path);
-    const QString dirPath =
-        info.isDir() ? info.absoluteFilePath() : info.absolutePath();
-    if (dirPath.isEmpty()) {
-        return;
-    }
-    settingsFor(settingsPath_)
-        .setValue(QStringLiteral("files/last_dir"),
-                  QDir(dirPath).absolutePath());
+    const QString dir = settingsFor(settingsPath_).value(QStringLiteral("files/last_save_dir")).toString();
+    return QFileInfo(dir).isDir() ? dir : openConfigDir(fallback);
+}
+
+void UserPreferences::rememberOpenedConfig(const QString& filePath)
+{
+    auto settings = settingsFor(settingsPath_);
+    settings.setValue(QStringLiteral("files/last_dir"), QFileInfo(filePath).absolutePath());
+    settings.remove(QStringLiteral("files/last_save_dir"));
+}
+
+void UserPreferences::rememberSavedConfig(const QString& filePath)
+{
+    settingsFor(settingsPath_).setValue(QStringLiteral("files/last_save_dir"), QFileInfo(filePath).absolutePath());
 }
 
 QString UserPreferences::openFileFilter(const QString& fallback) const

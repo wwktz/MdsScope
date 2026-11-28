@@ -155,6 +155,12 @@ protected:
         QWidget::mouseReleaseEvent(event);
     }
 
+    void showEvent(QShowEvent* event) override
+    {
+        QWidget::showEvent(event);
+        setMode(mdsScopeThemeMode(), false);
+    }
+
     void changeEvent(QEvent* event) override
     {
         if (event->type() == QEvent::PaletteChange || event->type() == QEvent::FontChange) {

@@ -12,7 +12,7 @@
 bool ensureApiLoginBeforeMain(const QString& rootPath)
 {
 #ifdef Q_OS_MACOS
-    if (macKeychainNeedsUserAction()) {
+    if (macApiNeedsUserAction()) {
         // The user can restore the saved account from the Login or SSH dialog.
         return true;
     }
@@ -20,7 +20,7 @@ bool ensureApiLoginBeforeMain(const QString& rootPath)
     const QHash<QString, QString> properties =
         readApiSettings(rootPath);
     CachedAuth auth;
-    if (loadCachedAuth(&auth)
+    if (loadApiAuth(&auth)
         && !auth.token.trimmed().isEmpty()
         && !tokenExpiresSoon(auth.token)) {
         return true;
@@ -28,14 +28,11 @@ bool ensureApiLoginBeforeMain(const QString& rootPath)
 
     const QString originalApi =
         properties.value(QStringLiteral("ApiUrl")).trimmed();
-    QString api = originalApi;
+    QString api;
     QString tunnelError;
     SshTunnelManager loginTunnel;
-    if (!originalApi.isEmpty()) {
-        loginTunnel.prepareUrl(originalApi, &api, &tunnelError);
-    }
-    if (!api.isEmpty()
-        && !auth.userName.isEmpty() && !auth.password.isEmpty()) {
+    if (!auth.userName.isEmpty() && !auth.password.isEmpty() && !originalApi.isEmpty()
+        && loginTunnel.prepareUrl(originalApi, &api, &tunnelError)) {
         const ApiLoginResult result =
             requestApiToken(
                 api,
@@ -52,7 +49,7 @@ bool ensureApiLoginBeforeMain(const QString& rootPath)
         }
     }
 
-    LoginDialog dialog(rootPath, nullptr, api, true);
+    LoginDialog dialog(rootPath, loginTunnel, nullptr, true);
     dialog.setWindowIcon(appIcon());
     const int result = dialog.exec();
     return result == QDialog::Accepted

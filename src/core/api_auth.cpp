@@ -13,7 +13,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
-#include <QJsonArray>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -60,7 +59,7 @@ QHash<QString, QString> readApiSettings(const QString& rootPath)
     properties.insert("ApiUrl", readApiUrl(rootPath));
 
     CachedAuth auth;
-    if (loadCachedAuth(&auth)) {
+    if (loadApiAuth(&auth)) {
         properties.insert("Token", auth.token);
     }
 
@@ -120,6 +119,18 @@ bool loadCachedAuth(CachedAuth* auth)
     return true;
 }
 
+bool loadApiAuth(CachedAuth* auth)
+{
+#ifdef Q_OS_MACOS
+    QByteArray payload;
+    const auto result = readMacApiCredential(&payload);
+    if (result != CredentialStoreReadResult::NotFound) {
+        return result == CredentialStoreReadResult::Found && deserializeAuthPayload(payload, auth);
+    }
+#endif
+    return loadCachedAuth(auth);
+}
+
 bool saveCachedAuth(const CachedAuth& auth, QString* error)
 {
     const QByteArray payload = serializeAuthPayload(auth);
@@ -145,36 +156,43 @@ bool saveCachedAuth(const CachedAuth& auth, QString* error)
 }
 
 #ifdef Q_OS_MACOS
+bool rememberMacApiLogin(const CachedAuth& auth, QString* error)
+{
+    return saveMacApiCredential(serializeAuthPayload(auth), true, error);
+}
+
 bool useApiLoginForSession(const QString& userName, const QString& token)
 {
     CachedAuth auth;
     auth.userName = userName;
     auth.token = token;
-    return useMacCredentialForCurrentSession(serializeAuthPayload(auth));
+    useMacApiSession(serializeAuthPayload(auth), true);
+    return true;
 }
 #endif
 
 bool acceptRenewedApiAuth(const CachedAuth& auth)
 {
-    if (saveCachedAuth(auth)) {
-        return true;
-    }
 #ifdef Q_OS_MACOS
-    // A read grant can restore an account even when updating the Keychain
-    // would need another grant. Keep the renewed token until this app exits.
-    return useMacCredentialForCurrentSession(serializeAuthPayload(auth));
+    CachedAuth account = auth;
+    account.ssh = {};
+    const QByteArray payload = serializeAuthPayload(account);
+    if (!saveMacApiCredential(payload, false, nullptr)) {
+        useMacApiSession(payload, false);
+    }
+    return true;
 #else
-    return false;
+    return saveCachedAuth(auth);
 #endif
 }
 
 bool clearCachedApiAuth()
 {
 #ifdef Q_OS_MACOS
-    if (macKeychainNeedsUserAction()) {
-        return useMacCredentialForCurrentSession({});
-    }
-#endif
+    if (signOutTemporaryMacLogin()) return true;
+    // An empty account also prevents fallback to a superseded legacy login.
+    return saveMacApiCredential(serializeAuthPayload(CachedAuth{}), true, nullptr);
+#else
     CachedAuth auth;
     if (!loadCachedAuth(&auth)) {
         QByteArray payload;
@@ -206,6 +224,7 @@ bool clearCachedApiAuth()
         return nativeRemoved && legacyRemoved;
     }
     return saveCachedAuth(auth);
+#endif
 }
 
 ApiLoginResult requestApiToken(const QString& api,
@@ -285,45 +304,3 @@ bool storeSshSettings(const SshSettings& settings, QString* error)
     return saveCachedAuth(auth, error);
 }
 #endif
-
-QString firstShotLikeText(const QString& text)
-{
-    static const QRegularExpression re(R"(\b\d{4,8}\b)");
-    const auto match = re.match(text);
-    return match.hasMatch() ? match.captured(0) : QString();
-}
-
-QString firstShotFromJsonValue(const QJsonValue& value)
-{
-    if (value.isDouble()) {
-        return QString::number(static_cast<qint64>(value.toDouble()));
-    }
-    if (value.isString()) {
-        return firstShotLikeText(value.toString());
-    }
-    if (value.isArray()) {
-        const auto arr = value.toArray();
-        for (const QJsonValue& item : arr) {
-            const QString shot = firstShotFromJsonValue(item);
-            if (!shot.isEmpty()) {
-                return shot;
-            }
-        }
-    }
-    if (value.isObject()) {
-        const auto obj = value.toObject();
-        for (const char* key : {"shot", "shotNo", "shotno", "treeShot", "value", "name"}) {
-            const QString shot = firstShotFromJsonValue(obj.value(QString::fromLatin1(key)));
-            if (!shot.isEmpty()) {
-                return shot;
-            }
-        }
-        for (auto it = obj.begin(); it != obj.end(); ++it) {
-            const QString shot = firstShotFromJsonValue(it.value());
-            if (!shot.isEmpty()) {
-                return shot;
-            }
-        }
-    }
-    return {};
-}

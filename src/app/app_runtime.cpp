@@ -12,7 +12,7 @@
 #include "ui/visuals.hpp"
 #include "ssh/ssh_diagnostic.hpp"
 #include "ssh/ssh_tunnel_manager.hpp"
-#include "ui/main_window/main_window.hpp"
+#include "ui/workspace_window.hpp"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -144,10 +144,8 @@ int runMdsScopeApplication(int argc, char* argv[])
 
     int code = 0;
     {
-        MainWindow window(workDir.absolutePath());
-        window.resize(1440, 920);
-        applyPlatformWindowIntegration(&window);
-        window.show();
+        WorkspaceWindows windows(workDir.absolutePath(), applyPlatformWindowIntegration);
+        windows.openWindow();
         code = app.exec();
     }
     shutdownMdsScopeWorkers();

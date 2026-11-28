@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "core/credential_store.hpp"
+#include "core/api_auth.hpp"
 #include "core/app_paths.hpp"
 #include "core/ssh_settings.hpp"
 
@@ -12,6 +13,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QFile>
+#include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QLineEdit>
 #include <QPushButton>
@@ -24,6 +26,13 @@
 
 namespace {
 QHash<QString, QByteArray> sshPasswords;
+QByteArray rememberedApi;
+bool denyApiWrites = false;
+bool isApiItem(CFDictionaryRef query)
+{
+    return CFEqual(CFDictionaryGetValue(query, kSecAttrService), CFSTR("org.mdsscope.api.credentials"));
+}
+
 QString sshAccount(CFDictionaryRef query)
 {
     const auto service = CFDictionaryGetValue(query, kSecAttrService);
@@ -53,14 +62,24 @@ OSStatus SecKeychainSetUserInteractionAllowed(Boolean value)
     return errSecSuccess;
 }
 
-OSStatus SecItemUpdate(CFDictionaryRef, CFDictionaryRef)
+OSStatus SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributes)
 {
+    if (isApiItem(query)) {
+        if (denyApiWrites) return errSecAuthFailed;
+        if (rememberedApi.isEmpty()) return errSecItemNotFound;
+        rememberedApi = QByteArray::fromCFData(static_cast<CFDataRef>(CFDictionaryGetValue(attributes, kSecValueData)));
+        return errSecSuccess;
+    }
     ++updates;
     return uiAllowed ? errSecSuccess : errSecInteractionNotAllowed;
 }
 
 OSStatus SecItemAdd(CFDictionaryRef query, CFTypeRef*)
 {
+    if (isApiItem(query)) {
+        rememberedApi = QByteArray::fromCFData(static_cast<CFDataRef>(CFDictionaryGetValue(query, kSecValueData)));
+        return errSecSuccess;
+    }
     const QString account = sshAccount(query);
     if (account.isEmpty() || uiAllowed) {
         return errSecParam;
@@ -82,6 +101,11 @@ OSStatus SecItemDelete(CFDictionaryRef query)
 
 OSStatus SecItemCopyMatching(CFDictionaryRef query, CFTypeRef* result)
 {
+    if (isApiItem(query)) {
+        if (rememberedApi.isEmpty()) return errSecItemNotFound;
+        *result = rememberedApi.toCFData();
+        return errSecSuccess;
+    }
     const QString account = sshAccount(query);
     if (!account.isEmpty()) {
         if (!sshPasswords.contains(account)) {
@@ -119,6 +143,10 @@ static bool openToolbarDialog(MainWindow& window, const QString& actionText)
             if (dialog) {
                 opened = actionText == "Login" ? qobject_cast<LoginDialog*>(dialog) != nullptr
                                                : qobject_cast<SshDialog*>(dialog) != nullptr;
+                if (auto* login = qobject_cast<LoginDialog*>(dialog)) {
+                    auto* remember = login->findChild<QCheckBox*>();
+                    opened = opened && remember && remember->isEnabled();
+                }
                 if (auto* ssh = qobject_cast<SshDialog*>(dialog)) {
                     for (auto* field : ssh->findChildren<QLineEdit*>()) {
                         opened = opened && field->isEnabled();
@@ -136,6 +164,7 @@ static bool openToolbarDialog(MainWindow& window, const QString& actionText)
         });
         inspect.start(0);
         action->trigger();
+        QApplication::processEvents();
         return opened;
     }
     return false;
@@ -235,5 +264,31 @@ int main(int argc, char** argv)
         qCritical("A trusted account must restore even when native UI was already disabled");
         return 1;
     }
+    lookupStatus = errSecUserCanceled;
+    uiAllowed = true;
+    beginMacKeychainSession();
+    CachedAuth original, replacementAccount, restored;
+    original.userName = "first";
+    original.token = "first-token";
+    original.password = "first-password";
+    replacementAccount.userName = "second";
+    replacementAccount.token = "second-token";
+    replacementAccount.password = "second-password";
+    if (!macApiNeedsUserAction() || !rememberMacApiLogin(original, &error)
+        || !rememberMacApiLogin(replacementAccount, &error)) return 1;
+    useApiLoginForSession("temporary", "session-token");
+    if (!loadApiAuth(&restored) || restored.userName != "temporary"
+        || !clearCachedApiAuth() || loadApiAuth(&restored)) return 1;
+    beginMacKeychainSession();
+    if (macApiNeedsUserAction() || !loadApiAuth(&restored) || restored.userName != "second"
+        || restored.token != "second-token" || restored.password != "second-password") return 1;
+    denyApiWrites = true;
+    if (rememberMacApiLogin(original, &error)) return 1;
+    beginMacKeychainSession();
+    if (!loadApiAuth(&restored) || restored.userName != "second") return 1;
+    denyApiWrites = false;
+    if (!clearCachedApiAuth()) return 1;
+    beginMacKeychainSession();
+    if (loadApiAuth(&restored) || macApiNeedsUserAction()) return 1;
     return 0;
 }

@@ -4,8 +4,8 @@
 #include "core/api_auth.hpp"
 #ifdef Q_OS_MACOS
 #include "ui/macos_keychain_restore.hpp"
-#include "ssh/ssh_tunnel_manager.hpp"
 #endif
+#include "ssh/ssh_tunnel_manager.hpp"
 #include "core/mds_helpers.hpp"
 #include "ui/visuals.hpp"
 #include "main_window.hpp"
@@ -17,6 +17,7 @@
 #include "ui/login_dialog.hpp"
 
 #include <QLineEdit>
+#include <QtConcurrentRun>
 
 namespace {
 bool layoutUsesFullRate(const LayoutConfig& config, DataReadMode globalMode)
@@ -47,6 +48,8 @@ void MainWindow::applyShot()
     if (shotEdit_->text() != shot) {
         shotEdit_->setText(shot);
     }
+    initialShotPending_ = false;
+    shotEdit_->setPlaceholderText({});
     shotEditSessionText_ = shot;
     shotEditSessionActive_ = false;
     pendingShotEditExitKeys_.clear();
@@ -137,7 +140,19 @@ bool MainWindow::applyRestoredCredentials()
     sshTunnelManager_->reloadSettings();
     updateSshActionIcon();
     CachedAuth auth;
-    if (loadCachedAuth(&auth) && !auth.token.trimmed().isEmpty() && !tokenExpiresSoon(auth.token)) {
+    if (!loadApiAuth(&auth)) return false;
+    if ((auth.token.trimmed().isEmpty() || tokenExpiresSoon(auth.token)) && !auth.userName.isEmpty()
+        && !auth.password.isEmpty()) {
+        QString apiUrl;
+        if (prepareSshUrl(readApiUrl(rootPath_), &apiUrl)) {
+            const auto login = requestApiToken(apiUrl, QStringLiteral("UTF-8"), auth.userName, auth.password);
+            if (login.ok) {
+                auth.token = login.token;
+                acceptRenewedApiAuth(auth);
+            }
+        }
+    }
+    if (!auth.token.trimmed().isEmpty() && !tokenExpiresSoon(auth.token)) {
         applyLoginSuccessStatus("Saved login restored");
         return true;
     }
@@ -148,19 +163,20 @@ bool MainWindow::applyRestoredCredentials()
 
 void MainWindow::openLoginDialog()
 {
-    for (;;) {
-        QString apiUrl;
-        if (!prepareSshUrl(readApiUrl(rootPath_), &apiUrl)) {
-            return;
-        }
-        LoginDialog dialog(rootPath_, this, apiUrl);
-        const int result = dialog.exec();
+    if (loginDialog_) {
+        loginDialog_->raise();
+        loginDialog_->activateWindow();
+        return;
+    }
+    auto* dialog = new LoginDialog(rootPath_, *sshTunnelManager_, this);
+    loginDialog_ = dialog;
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &QDialog::finished, this, [this](int result) {
+        loginDialog_.clear();
 #ifdef Q_OS_MACOS
         if (result == MacKeychainRestore::Restored) {
-            if (applyRestoredCredentials()) {
-                return;
-            }
-            continue;
+            if (!applyRestoredCredentials()) openLoginDialog();
+            return;
         }
 #endif
         if (result == LoginDialog::LoggedOut) {
@@ -168,8 +184,9 @@ void MainWindow::openLoginDialog()
         } else if (result == QDialog::Accepted) {
             applyLoginSuccessStatus("Signed in");
         }
-        return;
-    }
+    });
+    // Let an in-flight startup tunnel finish after the toolbar click returns.
+    dialog->show();
 }
 
 void MainWindow::openAboutDialog()
@@ -177,13 +194,19 @@ void MainWindow::openAboutDialog()
     showAboutDialog(fontSettings_, this);
 }
 
-void MainWindow::applyLoginSuccessStatus(const QString& statusText)
+void MainWindow::refreshApiLogin()
 {
     updateLoginActionIcon();
     shotWorkflow_->clearLatest();
     shotWorkflow_->clearSummary();
     shotWorkflow_->invalidateSummary();
-    updateTopInfoLabels();
+    if (isVisible()) updateTopInfoLabels();
+}
+
+void MainWindow::applyLoginSuccessStatus(const QString& statusText)
+{
+    refreshApiLogin();
+    emit apiLoginChanged();
     setStatus(statusText);
 
     const QString currentShot = shotEdit_ ? shotEdit_->text().trimmed() : QString();
@@ -195,19 +218,15 @@ void MainWindow::applyLoginSuccessStatus(const QString& statusText)
     } else {
         // Re-login should preserve the shot the user is viewing while
         // reconnecting its MDS sources and metadata with the new credentials.
-        scheduleTopInfoUpdate(currentShot);
         refreshData();
     }
 }
 
 void MainWindow::applyLogoutStatus()
 {
-    updateLoginActionIcon();
-    shotWorkflow_->clearLatest();
-    shotWorkflow_->clearSummary();
     shotWorkflow_->invalidateLatest();
-    shotWorkflow_->invalidateSummary();
-    updateTopInfoLabels();
+    refreshApiLogin();
+    emit apiLoginChanged();
     setStatus("Logged out");
 }
 
@@ -218,7 +237,7 @@ void MainWindow::updateLoginActionIcon()
     }
 
     CachedAuth auth;
-    const bool loggedIn = loadCachedAuth(&auth)
+    const bool loggedIn = loadApiAuth(&auth)
         && !auth.token.trimmed().isEmpty()
         && !tokenExpiresSoon(auth.token);
     loginAction_->setIcon(loginIcon(loggedIn));
@@ -226,56 +245,79 @@ void MainWindow::updateLoginActionIcon()
 
 void MainWindow::fetchLatestShotAsync(bool applyLatest)
 {
-    if (applyLatest) {
-        setStatus("Fetching latest shot...");
+    const bool needsShot = initialShotPending_ && shotEdit_->text().trimmed().isEmpty();
+    const auto properties = readApiSettings(rootPath_);
+    if (sshTunnelManager_->preparationInProgress()) {
+        latestWaitingForTunnel_ = true;
+        applyLatestAfterTunnel_ |= applyLatest;
+        return;
+    }
+    if (applyLatest || needsShot) {
+        setStatus(tr("Fetching latest shot…"));
     }
     const ShotWorkflow::LatestRequest request =
         shotWorkflow_->beginLatestFetch(applyLatest);
     if (!request.started) {
         return;
     }
+    const int generation = request.generation;
+    if (properties.value(QStringLiteral("Token")).isEmpty()) {
+        finishLatestShot(generation, {{}, true});
+        return;
+    }
     QString apiUrl;
-    if (!prepareSshUrl(readApiUrl(rootPath_), &apiUrl)) {
-        if (shotWorkflow_->failLatestFetchStart()) {
-            setStatus("Latest shot unavailable through SSH");
+    if (!prepareSshUrl(properties.value(QStringLiteral("ApiUrl")), &apiUrl)) {
+        finishLatestShot(generation, {});
+        return;
+    }
+    auto future = QtConcurrent::run([properties, apiUrl] {
+        return ShotMetadataClient::latestShot(apiUrl, properties);
+    });
+    future.then(this, [this, generation](const LatestShotResult& result) {
+        finishLatestShot(generation, result);
+    });
+}
+
+void MainWindow::finishLatestShot(int generation, const LatestShotResult& result)
+{
+    const ShotWorkflow::LatestCompletion completion =
+        shotWorkflow_->completeLatestFetch(generation, result.shot);
+    if (!completion.current) {
+        return;
+    }
+    // Polls may fill an unresolved init tab after login or reconnection.
+    // An in-progress edit or an applied historical shot belongs to the user.
+    const bool fillInit = initialShotPending_ && shotEdit_->text().trimmed().isEmpty();
+    if (!completion.shouldApply && !fillInit) {
+        return;
+    }
+    if (result.shot.isEmpty()) {
+        if (result.signInRequired) {
+            shotEdit_->setPlaceholderText(tr("Sign in for latest"));
+            setStatus(tr("Sign in to get the latest shot, or enter a shot number."));
+        } else {
+            shotEdit_->setPlaceholderText(tr("Latest unavailable"));
+            setStatus(tr("Latest shot unavailable. Check the connection."));
         }
         return;
     }
-    QThreadPool::globalInstance()->start([this, generation = request.generation, apiUrl] {
-        const QString latest = shotWorkflow_->fetchLatest(apiUrl);
-        QMetaObject::invokeMethod(this, [this, latest, generation] {
-            const ShotWorkflow::LatestCompletion completion =
-                shotWorkflow_->completeLatestFetch(generation, latest);
-            if (!completion.current) {
-                return;
-            }
-            if (latest.isEmpty()) {
-                if (completion.shouldApply) {
-                    refresh_->cancelDeferredInitialRefresh();
-                    setStatus("Latest shot unavailable");
-                }
-                return;
-            }
-            if (!completion.shouldApply) {
-                return;
-            }
-            const QString latestShot = shotWorkflow_->latestShot();
-            if (shotEdit_ && shotEdit_->text() != latestShot) {
-                shotEdit_->setText(latestShot);
-            }
-            if (refresh_->initialRefreshDeferred()) {
-                preferences_->rememberShotExpression(latestShot);
-                refreshShotHistory();
-                setAllPlotShots(latestShot);
-                setStatus(QString("Preparing MDS connections for shot %1...").arg(latestShot));
-                if (prewarmConnections()) {
-                    return;
-                }
-                refresh_->cancelDeferredInitialRefresh();
-            }
-            applyShot();
-        }, Qt::QueuedConnection);
-    });
+    initialShotPending_ = false;
+    shotEdit_->setPlaceholderText({});
+    const QString latestShot = shotWorkflow_->latestShot();
+    if (shotEdit_ && shotEdit_->text() != latestShot) {
+        shotEdit_->setText(latestShot);
+    }
+    if (refresh_->initialRefreshDeferred()) {
+        preferences_->rememberShotExpression(latestShot);
+        refreshShotHistory();
+        setAllPlotShots(latestShot);
+        setStatus(QString("Preparing MDS connections for shot %1...").arg(latestShot));
+        if (prewarmConnections()) {
+            return;
+        }
+        refresh_->cancelDeferredInitialRefresh();
+    }
+    applyShot();
 }
 
 void MainWindow::updateShotControlsFromConfig(const QString& preferredShot)
@@ -295,6 +337,7 @@ void MainWindow::updateShotControlsFromConfig(const QString& preferredShot)
 
 void MainWindow::setAllPlotShots(const QString& shot)
 {
+    updateTabCaption();
     bool changed = false;
     for (auto& col : config_.columns) {
         for (PlotSpec& plot : col) {

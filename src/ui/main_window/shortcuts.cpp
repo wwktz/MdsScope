@@ -16,6 +16,7 @@
 #include <QShortcut>
 #include <QTextEdit>
 #include <QToolButton>
+#include <QWindow>
 
 #include <utility>
 
@@ -64,7 +65,7 @@ bool isPopupMenuNavigation(ShortcutCommand command)
 
 bool isGlobalShortcutAllowedWhileEditing(ShortcutCommand command)
 {
-    return command == ShortcutCommand::OpenFile
+    return isTabShortcut(command) || command == ShortcutCommand::OpenFile
            || command == ShortcutCommand::OpenRecentFiles
            || command == ShortcutCommand::OpenWebMenu
            || command == ShortcutCommand::FocusShot
@@ -136,6 +137,19 @@ QList<QKeySequence> assignedSequences(
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
+    // Only the visible workspace owns global input, including its modal editors.
+    if (!isWindow()) {
+        auto* target = qobject_cast<QWidget*>(watched);
+        if (!target || !isVisibleTo(window())) {
+            return false;
+        }
+        if (target->window() != window() && !isAncestorOf(target)) {
+            const auto* handle = target->window()->windowHandle();
+            if (!handle || handle->transientParent() != window()->windowHandle()) {
+                return false;
+            }
+        }
+    }
     if (event->type() == QEvent::FocusIn
         && isShotInputWidget(
             qobject_cast<QWidget*>(watched),
@@ -180,7 +194,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
         }
         return QMainWindow::eventFilter(watched, event);
     }
-    if (!target || target->window() != this) {
+    if (!target || target->window() != window()) {
         return QMainWindow::eventFilter(watched, event);
     }
 
@@ -442,7 +456,13 @@ bool MainWindow::shortcutCommandEnabled(
 bool MainWindow::triggerShortcutCommand(
     ShortcutCommand command)
 {
+    if (isTabShortcut(command)) {
+        emit tabCommandRequested(command);
+        return true;
+    }
     switch (command) {
+    default:
+        return false;
     case ShortcutCommand::OpenFile:
         openEnvironmentFile();
         break;
@@ -954,12 +974,18 @@ void MainWindow::openShortcutDialog()
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
-    shortcutBindings_ = dialog.bindings();
+    applyShortcutBindings(dialog.bindings());
     saveShortcutBindings(rootPath_, shortcutBindings_);
-    rebuildShotInputShortcuts();
-    updateShortcutToolTips();
+    emit shortcutBindingsChanged(shortcutBindings_);
     setStatus(QStringLiteral("Keyboard shortcuts updated for %1")
                   .arg(shortcutPlatformName()));
+}
+
+void MainWindow::applyShortcutBindings(const QVector<ShortcutBinding>& bindings)
+{
+    shortcutBindings_ = bindings;
+    rebuildShotInputShortcuts();
+    updateShortcutToolTips();
 }
 
 QString MainWindow::shortcutText(

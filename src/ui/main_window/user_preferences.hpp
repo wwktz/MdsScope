@@ -24,8 +24,10 @@ public:
     DataReadMode defaultReadMode() const;
     void setDefaultReadMode(DataReadMode mode);
 
-    QString rememberedFileDialogDir(const QString& fallback) const;
-    void rememberFileDialogDir(const QString& path);
+    QString openConfigDir(const QString& fallback) const;
+    QString saveConfigDir(const QString& fallback) const;
+    void rememberOpenedConfig(const QString& filePath);
+    void rememberSavedConfig(const QString& filePath);
     QString openFileFilter(const QString& fallback) const;
     void setOpenFileFilter(const QString& filter);
 

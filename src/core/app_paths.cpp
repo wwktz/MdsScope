@@ -56,6 +56,9 @@ QString appConfigDir()
     const QString path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     return path.isEmpty() ? QDir::home().filePath("Library/Application Support/MdsScope") : path;
 #else
+    if (QStandardPaths::isTestModeEnabled()) {
+        return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+    }
     return QDir::home().filePath(".config/mdsscope");
 #endif
 }
@@ -69,6 +72,9 @@ QString appCacheDir()
     const QString path = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
     return path.isEmpty() ? QDir::home().filePath("Library/Caches/MdsScope") : path;
 #else
+    if (QStandardPaths::isTestModeEnabled()) {
+        return QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    }
     return QDir::home().filePath(".cache/mdsscope");
 #endif
 }

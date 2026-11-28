@@ -19,7 +19,7 @@ bool require(bool condition, const char* message)
 int main(int argc, char* argv[])
 {
     QCoreApplication app(argc, argv);
-    ShotWorkflow workflow({}, &app, [] {});
+    ShotWorkflow workflow(&app, [] {});
 
     const auto background = workflow.beginLatestFetch(false);
     if (!require(background.started, "background latest request did not start")
@@ -55,10 +55,12 @@ int main(int argc, char* argv[])
         return 1;
     }
     ShotSummary summary;
+    summary.shot = QStringLiteral("150000");
+    summary.status = SummaryStatus::Ready;
     summary.ip = QStringLiteral("600");
     summary.pulse = QStringLiteral("10");
     if (!require(workflow.completeSummaryFetch(
-                     summaryGeneration, QStringLiteral("150000"), true, summary),
+                     summaryGeneration, summary),
                  "current summary result was rejected")
         || !require(workflow.summary().ip == QStringLiteral("600"),
                     "summary cache was not updated")) {

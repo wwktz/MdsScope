@@ -4,6 +4,7 @@
 #include "core/api_auth.hpp"
 #include "core/credential_store.hpp"
 #include "login_dialog.hpp"
+#include "ssh/ssh_tunnel_manager.hpp"
 #include "ui/visuals.hpp"
 #ifdef Q_OS_MACOS
 #include "ui/macos_keychain_restore.hpp"
@@ -20,10 +21,10 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
+#include <QPointer>
 #include <QPushButton>
 #include <QStyleOptionButton>
 #include <QVBoxLayout>
@@ -78,8 +79,8 @@ protected:
 };
 }
 
-LoginDialog::LoginDialog(QString rootPath, QWidget* parent, QString apiOverride, bool allowSkip)
-    : QDialog(parent), rootPath_(std::move(rootPath)), apiOverride_(std::move(apiOverride))
+LoginDialog::LoginDialog(QString rootPath, SshTunnelManager& tunnel, QWidget* parent, bool allowSkip)
+    : QDialog(parent), rootPath_(std::move(rootPath)), tunnel_(tunnel)
 {
     setWindowTitle(tr("Sign in"));
     setModal(true);
@@ -157,11 +158,10 @@ LoginDialog::LoginDialog(QString rootPath, QWidget* parent, QString apiOverride,
     layout->addWidget(statusLabel_);
 
 #ifdef Q_OS_MACOS
-    if (macKeychainNeedsUserAction()) {
-        rememberPassword_->setEnabled(false);
+    if (macApiNeedsUserAction()) {
         layout->addSpacing(12);
         MacKeychainRestore::addToDialog(this, layout, QStringLiteral(
-            "Sign in for this session, or allow Keychain access to use and remember saved credentials."));
+            "Sign in with the account above, or unlock your saved login."), authorizeMacApiAccess);
     }
 #endif
 
@@ -198,11 +198,8 @@ LoginDialog::LoginDialog(QString rootPath, QWidget* parent, QString apiOverride,
 void LoginDialog::loadProperties()
 {
     properties_ = readApiSettings(rootPath_);
-    if (!apiOverride_.trimmed().isEmpty()) {
-        properties_.insert(QStringLiteral("ApiUrl"), apiOverride_.trimmed());
-    }
     CachedAuth auth;
-    if (loadCachedAuth(&auth)) {
+    if (loadApiAuth(&auth)) {
         userEdit_->setText(auth.userName);
         passwordEdit_->setText(auth.password);
         rememberPassword_->setChecked(!auth.password.isEmpty());
@@ -234,50 +231,71 @@ void LoginDialog::tryLogin()
     if (loginInProgress_) {
         return;
     }
-    const QString api = properties_.value("ApiUrl");
-    const QString charset = properties_.value("Charset", "UTF-8");
-
-    if (api.trimmed().isEmpty()) {
-        QMessageBox::warning(this, "Login", "Missing API URL.");
-        return;
-    }
-
-    const QString userName = userEdit_->text().trimmed();
-    const QString password = passwordEdit_->text();
-    const bool rememberPassword = rememberPassword_->isChecked();
     loginInProgress_ = true;
     loginButton_->setEnabled(false);
     loginButton_->setText(tr("Signing in…"));
     statusLabel_->hide();
+    submitWhenConnected(userEdit_->text().trimmed(), passwordEdit_->text(), rememberPassword_->isChecked());
+}
+
+void LoginDialog::submitWhenConnected(const QString& userName, const QString& password, bool rememberPassword)
+{
+    if (!isVisible()) return;
+    if (tunnel_.preparationInProgress()) {
+        connect(&tunnel_, &SshTunnelManager::preparationFinished, this, [this, userName, password, rememberPassword] {
+            submitWhenConnected(userName, password, rememberPassword);
+        }, Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
+        return;
+    }
+
+    QString api;
+    QString error;
+    // Tunnel setup processes UI events. Cancel may close and destroy the dialog.
+    QPointer<LoginDialog> dialog(this);
+    const bool ready = tunnel_.prepareUrl(properties_.value("ApiUrl"), &api, &error);
+    if (!dialog || !dialog->isVisible()) return;
+    if (!ready) {
+        loginInProgress_ = false;
+        loginButton_->setEnabled(true);
+        loginButton_->setText(tr("Sign in"));
+        statusLabel_->setText(error.isEmpty() ? tr("Could not connect to the login service.") : error);
+        statusLabel_->show();
+        return;
+    }
+    const QString charset = properties_.value("Charset", "UTF-8");
     auto* watcher = new QFutureWatcher<ApiLoginResult>(this);
     connect(watcher, &QFutureWatcher<ApiLoginResult>::finished, this,
             [this, watcher, userName, password, rememberPassword] {
         const ApiLoginResult result = watcher->result();
         watcher->deleteLater();
+        if (!isVisible()) return;
         loginInProgress_ = false;
         loginButton_->setText(tr("Sign in"));
         loginButton_->setEnabled(true);
         if (result.ok && !result.token.isEmpty()) {
 #ifdef Q_OS_MACOS
-            if (macKeychainNeedsUserAction() && useApiLoginForSession(userName, result.token)) {
+            if (!rememberPassword) {
+                useApiLoginForSession(userName, result.token);
                 accept();
                 return;
             }
 #endif
             CachedAuth auth;
-            loadCachedAuth(&auth);
+#ifndef Q_OS_MACOS
+            loadApiAuth(&auth);
+#endif
             auth.userName = userName;
             auth.password = rememberPassword ? password : QString();
             auth.token = result.token;
             QString saveError;
-            if (!saveCachedAuth(auth, &saveError)) {
-                statusLabel_->setText(
-                    QStringLiteral(
-                        "Signed in, but credentials could not "
-                        "be saved to %1: %2")
-                        .arg(
-                            credentialStoreName(),
-                            saveError));
+#ifdef Q_OS_MACOS
+            const bool saved = rememberMacApiLogin(auth, &saveError);
+#else
+            const bool saved = saveCachedAuth(auth, &saveError);
+#endif
+            if (!saved) {
+                statusLabel_->setText(tr("Could not remember this login in %1. %2")
+                                      .arg(credentialStoreName(), saveError));
                 statusLabel_->show();
                 return;
             }

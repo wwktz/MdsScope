@@ -8,6 +8,7 @@
 #include <QAbstractSocket>
 #include <QElapsedTimer>
 #include <QNetworkProxy>
+#include <QtEndian>
 
 #include <memory>
 #include <utility>
@@ -121,6 +122,10 @@ QVector<SignalFetchResult> MdsIpClient::fetchGroupResults(const QVector<NativeRe
             socketPtr = cached->socket.get();
             reusedOpenTree = cached->currentTree.compare(firstSig.experiment.trimmed(), Qt::CaseInsensitive) == 0
                              && cached->currentShot == firstPlot.shot.trimmed();
+            // Shot 0 resolves to the current shot each time the tree is opened.
+            bool numericShot = false;
+            const auto shotNumber = firstPlot.shot.toInt(&numericShot);
+            reusedOpenTree = reusedOpenTree && numericShot && shotNumber != 0;
             if (reusedOpenTree) {
                 error.clear();
                 openMs = 0;
@@ -130,17 +135,27 @@ QVector<SignalFetchResult> MdsIpClient::fetchGroupResults(const QVector<NativeRe
             stageTimer.restart();
             const QString treeOpenExpr = QString("TreeOpen(\"%1\",%2)")
                                              .arg(escapedMdsExpr(firstSig.experiment), firstPlot.shot);
-            value(*socketPtr, treeOpenExpr, &error);
+            cached->currentTree.clear();
+            cached->currentShot.clear();
+            auto reply = value(*socketPtr, treeOpenExpr, &error);
             usedJavaOpenFallback = false;
-            if (!error.isEmpty()) {
-                const QString treeOpenError = error;
-                error.clear();
+            if (error.isEmpty() && !(reply.status & 1)) {
                 const QString javaOpenExpr = QString("JavaOpen(\"%1\",%2)")
                                                  .arg(escapedMdsExpr(firstSig.experiment), firstPlot.shot);
-                value(*socketPtr, javaOpenExpr, &error);
-                usedJavaOpenFallback = error.isEmpty();
-                if (!error.isEmpty()) {
-                    error = treeOpenError + "; fallback JavaOpen: " + error;
+                reply = value(*socketPtr, javaOpenExpr, &error);
+                usedJavaOpenFallback = true;
+            }
+            if (error.isEmpty()) {
+                // MDSIP can evaluate TreeOpen successfully while TreeOpen itself
+                // returns a failure status and leaves the previous tree active.
+                const bool scalarStatus = (reply.status & 1) && (reply.dtype == 8 || reply.dtype == 4)
+                                          && reply.length == 4 && reply.body.size() == 4;
+                const auto status = scalarStatus ? qFromBigEndian<qint32>(reply.body.constData()) : 0;
+                if (!(status & 1)) {
+                    error = QString("Cannot open tree %1 for shot %2 (%3)")
+                                .arg(firstSig.experiment, firstPlot.shot,
+                                     scalarStatus ? QString::number(status) : QStringLiteral("invalid open reply"));
+                    break;
                 }
             }
             openMs = stageTimer.elapsed();
@@ -148,14 +163,6 @@ QVector<SignalFetchResult> MdsIpClient::fetchGroupResults(const QVector<NativeRe
                 cached->currentTree = firstSig.experiment.trimmed();
                 cached->currentShot = firstPlot.shot.trimmed();
                 break;
-            }
-
-            if (openOnly && cached && cached->socket
-                && cached->socket->state() == QAbstractSocket::ConnectedState) {
-                // A tree may legitimately not exist for the current latest
-                // shot. The reply was fully consumed, so keep the globally
-                // warmed socket and continue warming the rest of the tree list.
-                return {};
             }
 
             if (usedCachedConnection && attempt == 0) {

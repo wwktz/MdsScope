@@ -7,10 +7,8 @@
 
 #include <utility>
 
-ShotWorkflow::ShotWorkflow(QString rootPath,
-                           QObject* context,
+ShotWorkflow::ShotWorkflow(QObject* context,
                            std::function<void()> pollLatest)
-    : metadata_(std::move(rootPath))
 {
     pollTimer_.setInterval(20'000);
     QObject::connect(&pollTimer_,
@@ -18,27 +16,6 @@ ShotWorkflow::ShotWorkflow(QString rootPath,
                      context,
                      std::move(pollLatest));
     pollTimer_.start();
-}
-
-QString ShotWorkflow::fetchLatest(const QString& apiUrl) const
-{
-    return metadata_.latestShot(apiUrl);
-}
-
-bool ShotWorkflow::fetchSummary(const QString& shot,
-                                ShotSummary* summary,
-                                const QString& apiUrl) const
-{
-    if (!summary) {
-        return false;
-    }
-    summary->shot = shot;
-    return metadata_.loadSummary(shot,
-                                 &summary->ip,
-                                 &summary->pulse,
-                                 &summary->it,
-                                 &summary->time,
-                                 apiUrl);
 }
 
 ShotWorkflow::LatestRequest ShotWorkflow::beginLatestFetch(bool applyLatest)
@@ -104,40 +81,20 @@ bool ShotWorkflow::beginSummaryFetch(const QString& shot, int* generation)
         return false;
     }
     if (trimmedShot != summary_.shot) {
-        summary_.ip.clear();
-        summary_.pulse.clear();
-        summary_.it.clear();
-        summary_.time.clear();
+        summary_ = {};
     }
     pendingSummaryShot_ = trimmedShot;
     *generation = ++summaryGeneration_;
     return true;
 }
 
-void ShotWorkflow::failSummaryFetchStart(const QString& shot, int generation)
+bool ShotWorkflow::completeSummaryFetch(int generation, const ShotSummary& summary)
 {
-    if (generation == summaryGeneration_ && pendingSummaryShot_ == shot) {
-        pendingSummaryShot_.clear();
-    }
-}
-
-bool ShotWorkflow::completeSummaryFetch(int generation,
-                                        const QString& shot,
-                                        bool ok,
-                                        const ShotSummary& summary)
-{
-    if (generation != summaryGeneration_ || pendingSummaryShot_ != shot) {
+    if (generation != summaryGeneration_ || pendingSummaryShot_ != summary.shot) {
         return false;
     }
     pendingSummaryShot_.clear();
     summary_ = summary;
-    summary_.shot = shot;
-    if (!ok) {
-        summary_.ip.clear();
-        summary_.pulse.clear();
-        summary_.it.clear();
-        summary_.time.clear();
-    }
     return true;
 }
 

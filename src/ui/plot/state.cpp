@@ -30,6 +30,12 @@ void PlotWidget::setFontSettings(FontSettings settings)
 
 void PlotWidget::setSpec(PlotSpec spec)
 {
+    // Multi-shot layouts can change individual signal shots as well as the panel shot.
+    for (int i = 0; i < std::min(spec_.signalSpecs.size(), spec.signalSpecs.size()); ++i) {
+        if (effectiveSignalShot(spec_, spec_.signalSpecs[i]) != effectiveSignalShot(spec, spec.signalSpecs[i])) {
+            series_[i] = {};
+        }
+    }
     spec_ = std::move(spec);
     rebuildSeriesColorCache();
     rebuildLegendCache();
@@ -69,6 +75,12 @@ void PlotWidget::setShot(QString shot)
     if (spec_.shot == shot) {
         return;
     }
+    for (int i = 0; i < spec_.signalSpecs.size(); ++i) {
+        if (spec_.signalSpecs[i].shot.trimmed().isEmpty()) {
+            setSeries(i, {});
+        }
+    }
+    clearSyncedPoint();
     spec_.shot = std::move(shot);
     // The effective shot is part of every non-overridden legend label. Keep
     // the fast shot-change path, but refresh the cached text and both rendered

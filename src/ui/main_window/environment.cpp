@@ -79,13 +79,14 @@ void MainWindow::openEnvironmentFile()
         QFileDialog::getOpenFileName(
             this,
             "Open MdsScope Config",
-            preferences_->rememberedFileDialogDir(environmentPath_),
+            preferences_->openConfigDir(environmentPath_),
             filters,
             &selectedFilter);
     if (!path.isEmpty()) {
         preferences_->setOpenFileFilter(selectedFilter);
-        preferences_->rememberFileDialogDir(path);
-        loadEnvironmentFile(path);
+        if (loadEnvironmentFile(path)) {
+            preferences_->rememberOpenedConfig(path);
+        }
     }
 }
 
@@ -96,8 +97,9 @@ void MainWindow::openRecentEnvironmentFile(const QString& path)
         refreshRecentEnvironmentMenu();
         return;
     }
-    preferences_->rememberFileDialogDir(path);
-    loadEnvironmentFile(path);
+    if (loadEnvironmentFile(path)) {
+        preferences_->rememberOpenedConfig(path);
+    }
 }
 
 void MainWindow::refreshRecentEnvironmentMenu()
@@ -175,6 +177,8 @@ bool MainWindow::loadEnvironmentFile(const QString& path,
         return false;
     }
 
+    initialShotPending_ = shouldFetchLatest;
+    shotEdit_->setPlaceholderText(shouldFetchLatest ? tr("Getting latest…") : QString());
     refresh_->cancelDeferredInitialRefresh();
     clearDataPause();
     cancelDataFetch();
@@ -186,6 +190,7 @@ bool MainWindow::loadEnvironmentFile(const QString& path,
     // discarding that work, so the first fetch reuses the warm sockets.
     refresh_->resetForEnvironmentLoad();
     config_ = std::move(loadedConfig);
+    updateTabCaption();
     globalRateMode_ = defaultRateMode_;
     // Apply the startup default as a non-persistent minimum. Higher TOML
     // panel/source rates remain unchanged; lower or omitted rates are raised
@@ -223,9 +228,12 @@ bool MainWindow::loadEnvironmentFile(const QString& path,
         refresh_->deferInitialRefresh();
     }
     if (shouldFetchLatest) {
-        fetchLatestShotAsync();
+        fetchLatestShotAsync(false);
     }
     QTimer::singleShot(0, this, [this] {
+        if (!isVisible()) {
+            return;
+        }
         if (shotEdit_) {
             shotEdit_->clearFocus();
         }
@@ -253,7 +261,7 @@ void MainWindow::saveCurrentEnvironmentAs()
         QFileDialog::getSaveFileName(
             this,
             "Save MdsScope Config",
-            preferences_->rememberedFileDialogDir(environmentPath_),
+            preferences_->saveConfigDir(environmentPath_),
             "MdsScope Config (*.toml)");
     if (path.isEmpty()) {
         return;
@@ -261,7 +269,7 @@ void MainWindow::saveCurrentEnvironmentAs()
     if (saveEnvironmentFile(path)) {
         const QFileInfo info(path);
         config_.filePath = info.suffix().isEmpty() ? path + ".toml" : path;
-        preferences_->rememberFileDialogDir(config_.filePath);
+        preferences_->rememberSavedConfig(config_.filePath);
         loadEnvironmentFile(config_.filePath);
         setStatus("Saved " + QFileInfo(config_.filePath).fileName());
     }
@@ -297,4 +305,11 @@ bool MainWindow::saveEnvironmentFile(const QString& path)
                                  + result.webscpError);
     }
     return result.complete();
+}
+
+void MainWindow::updateTabCaption()
+{
+    const QString name = QFileInfo(config_.filePath).completeBaseName();
+    const QString shot = shotEdit_ ? shotEdit_->text().trimmed() : QString();
+    emit tabCaptionChanged(shot.isEmpty() ? name : name + QStringLiteral(" · ") + shot);
 }
